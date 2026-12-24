@@ -10,6 +10,7 @@
     "test": "node --test",
     "build": "node tools/build.mjs",
     "build:ui": "cd ui && npm ci && npm run build",
+    "build:site": "cd ui && npm ci && npm run site",
     "test:app": "dotnet build app/ThriftyPiggy.csproj -c Debug -o dist-debug --nologo -v quiet && dotnet build reader/Reader.csproj -c Debug -o dist-debug --nologo -v quiet && node tools/side-by-side.mjs reader/check.mjs app/e2e.mjs app/e2e-documents.mjs app/e2e-apps.mjs app/e2e-welcome.mjs app/e2e-recovery.mjs app/e2e-providers.mjs app/e2e-update.mjs",
     "test:setup": "node setup/check.mjs",
     "test:reader": "dotnet build reader/Reader.csproj -c Debug -o dist-debug --nologo -v quiet && node reader/check.mjs"

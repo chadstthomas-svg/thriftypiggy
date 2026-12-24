@@ -23,6 +23,7 @@ node_modules/
 /dist-setup/
 *.old-*
 /ui/dist/
+/ui/site-dist/
 bin/
 obj/
 

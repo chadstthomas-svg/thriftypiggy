@@ -1,6 +1,8 @@
 # ThriftyPiggy
 
-<img src="assets/savings.png" alt="The ThriftyPiggy icon: a piggy bank" width="96" align="right">
+<a href="https://chadstthomas-svg.github.io/thriftypiggy/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="ui/site/public/social.png"><img src="assets/film-preview.webp" width="800" alt="A short film. Every new message sends the whole chat again. ThriftyPiggy shortens the older part first; recent messages stay exactly as they are. In a long chat, that adds up."></picture></a>
+
+**[See what you would save](https://chadstthomas-svg.github.io/thriftypiggy/#simulator)** with your provider, or **[watch the film](https://chadstthomas-svg.github.io/thriftypiggy/)** (28 seconds, no sound).
 
 Long AI chats are expensive: every new message sends the whole history again. ThriftyPiggy is a small Windows app that sits between your AI apps and their providers and makes long histories shorter, with [ScaleDown](https://scaledown.ai) doing the shrinking. It also reads PDFs, Office files, scans and pictures on your PC and gives your AI apps the parts that matter.
 
@@ -39,6 +41,8 @@ The app looks for a new release once a day, and under **Settings** when you ask.
 Your AI apps can stay open. The old gateway hands its port to the new one and finishes the replies it is working on. If a new version does not start, setup puts the previous one back.
 
 ## The app
+
+<img src="assets/app-overview.jpg" alt="The Overview page: tokens saved, requests, prompt cache hits, chats shrunk, and a chart of tokens saved and sent per day. The figures are made up.">
 
 - **Tray icon:** click for the last 24 hours, recent requests and the main switch; right-click for the menu. The icon turns grey when the gateway is stopped. The app restarts a stopped or stuck gateway by itself.
 - **Overview:** tokens saved, provider-reported cache hits, usage by hour or day, and usage by provider. Point at a card or a provider for a preview with its cost, a small chart and details; point at a bar to see that hour or day. Rows in Activity and names in Providers have one too, with what filled the request: system prompt, tools, shrunk history, earlier and recent messages.
@@ -167,6 +171,8 @@ node tools/build.mjs x64 arm64                  # the same for both kinds of PC
 npm run test:reader                             # read made-up documents of every kind
 npm run test:app                                # drive the real app against made-up data
 npm run test:setup                              # install, update, roll back and remove in a scratch folder
+npm run build:site                              # the web page with the savings simulator, in ui/site-dist
+node tools/media/make.mjs                       # its picture and film, and the picture of the app above
 node --env-file=.env verify-journey.mjs         # live session: provider cache across a shrink and a restart
 node configure-zcode.mjs --dry-run              # show which providers would be routed
 node configure-zcode.mjs                        # route them (backup in ~/.zcode/backup)
@@ -192,9 +198,10 @@ node --env-file=.env verify-apps.mjs            # live: the real Codex, Claude C
 | `metrics.mjs`, `settings.mjs`, `app-api.mjs`, `provider-config.mjs` | Usage history, settings and the dashboard's local API |
 | `checkup.mjs` | Check for problems, and the report without names or addresses |
 | `ui/` | Dashboard and tray panel (React, Tailwind) |
+| `ui/site/` | The [web page](https://chadstthomas-svg.github.io/thriftypiggy/) with the savings simulator; a test compares its sums with the gateway's |
 | `app/` | Windows tray app (.NET, WebView2) |
 | `setup/` | Installer (.NET Framework, which is part of Windows) |
-| `tools/` | Build, release, licence and key-check scripts |
+| `tools/` | Build, release, licence and key-check scripts, and the maker of the picture and film |
 | `assets/` | Icon artwork; `npm run icons` in `ui/` renders it |
 
 ## Licence

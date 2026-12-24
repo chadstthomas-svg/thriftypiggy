@@ -1,0 +1,26 @@
+// The models on the simulator page. `id` is the entry in prices.mjs; the first of each provider is in the comparison.
+export const MODELS = [
+  { provider: 'OpenAI', name: 'GPT-6.3 Astra', id: 'openai/gpt-6-3-astra' },
+  { provider: 'OpenAI', name: 'GPT-6.2 Sol', id: 'openai/gpt-6-2-sol' },
+  { provider: 'OpenAI', name: 'GPT-6.1 Terra', id: 'openai/gpt-6-1-terra' },
+  { provider: 'OpenAI', name: 'GPT-6 Luna', id: 'openai/gpt-6-luna' },
+  { provider: 'Anthropic', name: 'Claude Fable 5.2', id: 'anthropic/claude-fable-5-2' },
+  { provider: 'Anthropic', name: 'Claude Opus 5.6', id: 'anthropic/claude-opus-5-6' },
+  { provider: 'Anthropic', name: 'Claude Sonnet 5.6', id: 'anthropic/claude-sonnet-5-6' },
+  { provider: 'Anthropic', name: 'Claude Haiku 5.5', id: 'anthropic/claude-haiku-5-5' },
+  { provider: 'Google', name: 'Gemini 4 Argon', id: 'google/gemini-4-argon' },
+  { provider: 'Google', name: 'Gemini 4 Hydrogen', id: 'google/gemini-4-hydrogen' },
+  { provider: 'Google', name: 'Gemini 3.8 Flash', id: 'google/gemini-3-8-flash' },
+  { provider: 'xAI', name: 'Grok 4.7', id: 'xai/grok-4-7' },
+  { provider: 'MiniMax', name: 'MiniMax-M4', id: 'minimax/minimax-m4' },
+  { provider: 'MiniMax', name: 'MiniMax-M3', id: 'minimax/minimax-m3' },
+  { provider: 'MiniMax', name: 'MiniMax-M3.1-Flash', id: 'minimax/minimax-m3-1-flash' },
+  { provider: 'Moonshot AI', name: 'Kimi K3.1 Pro', id: 'moonshotai/kimi-k3-1-pro' },
+  { provider: 'Moonshot AI', name: 'Kimi K3', id: 'moonshotai/kimi-k3' },
+  { provider: 'Qwen', name: 'Qwen4 Max', id: 'alibaba/qwen4-max' },
+  { provider: 'Qwen', name: 'Qwen4 35B', id: 'alibaba/qwen4-35b-a3b' },
+  { provider: 'DeepSeek', name: 'DeepSeek V4 Pro', id: 'deepseek/deepseek-v4-pro' },
+  { provider: 'DeepSeek', name: 'DeepSeek V4 Flash', id: 'deepseek/deepseek-v4-flash' },
+  { provider: 'Mistral', name: 'Mistral Large 4', id: 'mistral/mistral-large-4' },
+  { provider: 'Mistral', name: 'Mistral Medium', id: 'mistral/mistral-medium-latest' }
+];

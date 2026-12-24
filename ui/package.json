@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "site": "tsc --noEmit && vite build --config vite.site.config.ts",
     "icons": "node ../tools/build-icons.mjs"
   },
   "dependencies": {

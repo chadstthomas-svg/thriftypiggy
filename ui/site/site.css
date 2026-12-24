@@ -1,0 +1,9 @@
+@import "../src/app.css";
+@source "../src";
+@source "../site";
+html{scroll-behavior:smooth}
+html,body,#root{height:auto}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+.cb input[type=range]:focus-visible{outline-offset:4px;border-radius:8px}
+.site-row{cursor:pointer;transition:background-color .15s}
+.site-row:hover,.site-row[aria-selected=true]{background:var(--cb-well)}

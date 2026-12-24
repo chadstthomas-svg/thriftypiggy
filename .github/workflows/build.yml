@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # The web page is not part of the app; pages.yml publishes it.
+    paths-ignore: ['ui/site/**', 'tools/media/**', '.github/workflows/pages.yml']
   pull_request:
 
 permissions:
