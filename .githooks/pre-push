@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuses a push that would upload a key.
+exec node tools/check-secrets.mjs

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RollForward>Major</RollForward>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ThriftyPiggy</AssemblyName>
+    <RootNamespace>ThriftyPiggy</RootNamespace>
+    <Product>ThriftyPiggy</Product>
+    <AssemblyTitle>ThriftyPiggy</AssemblyTitle>
+    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SelfContained>false</SelfContained>
+    <DebugType>none</DebugType>
+    <!-- WebView2 also references its WPF control, which this WinForms app never loads. -->
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.*" />
+    <EmbeddedResource Include="..\assets\app.ico" LogicalName="app.ico" />
+    <EmbeddedResource Include="..\assets\tray.ico" LogicalName="tray.ico" />
+    <EmbeddedResource Include="..\assets\tray-off.ico" LogicalName="tray-off.ico" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,206 @@
+# ThriftyPiggy
+
+<img src="assets/savings.png" alt="The ThriftyPiggy icon: a piggy bank" width="96" align="right">
+
+Long AI chats are expensive: every new message sends the whole history again. ThriftyPiggy is a small Windows app that sits between your AI apps and their providers and makes long histories shorter, with [ScaleDown](https://scaledown.ai) doing the shrinking. It also reads PDFs, Office files, scans and pictures on your PC and gives your AI apps the parts that matter.
+
+- **Works with** Claude Code, Codex, OpenCode, ZCode, Cline, Roo Code and anything else that lets you set a base URL. Cursor and Claude Desktop get the document tool.
+- **Your providers and your keys stay as they are.** Requests go where they went before. A Claude, ChatGPT or GLM plan is never routed or changed.
+- **Shows what it does:** tokens and money saved, cache hits, and the exact text that replaced the older part of a chat.
+- **Easy to leave:** one button gives every app its own settings back.
+
+It works without a ScaleDown key too, for costs, activity and documents. This project is not made by ScaleDown or by any of the apps above.
+
+**Free for noncommercial use.** Using it commercially takes a [commercial licence](COMMERCIAL.md), a one-time payment.
+
+## Install
+
+Get the newest setup from **Releases**: `ThriftyPiggy-Setup-x64.exe` for most PCs, `ThriftyPiggy-Setup-arm64.exe` for one with a Snapdragon or another ARM chip. It needs Windows 11, or Windows 10 version 2004 or later, and nothing else. It installs for your account only, without administrator rights, in `%LOCALAPPDATA%\Programs\ThriftyPiggy`.
+
+**Windows will warn you** that it does not know the publisher, because the file is not signed yet. Choose **More info**, then **Run anyway**. To be sure that GitHub built your file from this code, compare it with `gh attestation verify <file> --repo <this repo>`.
+
+A guide opens. It says what goes where, lists the AI apps it found, each with a **Connect** button, and asks for a ScaleDown key last. No app's settings are touched before you press its button.
+
+Remove it under **Installed apps** in Windows; that first gives every connected app its own settings back. Your key, settings and history stay in the folder.
+
+### Mac and Linux
+
+The gateway and its dashboard also run there, from this code and in your browser. There is no setup, tray icon, automatic start or update yet, documents cannot be read, and shrunk chats are only kept until the gateway stops. You need Node.js 22 or later.
+
+```sh
+npm run build:ui
+npm start          # then open http://127.0.0.1:8788/app/
+```
+
+## Updates
+
+The app looks for a new release once a day, and under **Settings** when you ask. It installs one only when you press the button, after comparing the file with GitHub's checksum. No account is needed.
+
+Your AI apps can stay open. The old gateway hands its port to the new one and finishes the replies it is working on. If a new version does not start, setup puts the previous one back.
+
+## The app
+
+- **Tray icon:** click for the last 24 hours, recent requests and the main switch; right-click for the menu. The icon turns grey when the gateway is stopped. The app restarts a stopped or stuck gateway by itself.
+- **Overview:** tokens saved, provider-reported cache hits, usage by hour or day, and usage by provider. Point at a card or a provider for a preview with its cost, a small chart and details; point at a bar to see that hour or day. Rows in Activity and names in Providers have one too, with what filled the request: system prompt, tools, shrunk history, earlier and recent messages.
+- **Activity:** the last 500 events, with problems picked out. **Shrunk chats** shows the text a model gets instead of the older part of a chat.
+- **Apps:** the AI apps found on this PC, each with a switch for shrinking long chats and one for the document tool. **Put everything back** disconnects all of them at once and takes the tool out again; removing the app in Windows does the same first.
+- **Providers:** add, edit, test and route ZCode's providers. Providers you add in ZCode later are routed by themselves once ZCode is connected. Ones you switch off stay off. Logos are read from the ZCode on this PC and are not part of this project. **Shrink long chats** can be turned off per provider, so nothing from it goes to ScaleDown. Below it is the point where chats start to shrink. It is worked out for each model, and **Change** overrules it for the one you pick.
+- **Documents:** drop a file to see and copy its text, and choose whether ScaleDown may shorten long documents.
+- **Settings:** when and how much to shrink, ScaleDown key, theme, start with Windows, restart. **Check for problems** looks at the gateway, the key, the document reader, every connected app and its last request, and offers a fix next to each problem. Its report for a bug report has no chats, keys, addresses or names of your own, and you see all of it before you copy it.
+
+If another program holds the gateway's port, a notice names it. Once it is closed, the gateway starts by itself.
+
+A used-up quota or a rejected key is announced once, with the provider's own reason, and stays visible until a request works again. Short rate limits are not announced.
+
+Closing the window leaves it in the tray. Quitting leaves the gateway running, because connected apps need it.
+
+Saved tokens are estimates from request size, about four characters to a token. Cache hits come from the providers' own usage reports. Neither is a bill.
+
+Costs are estimates too. Prices come once a day from [OpenRouter's public list](https://openrouter.ai/api/v1/models), then [models.dev](https://models.dev) for a model it lacks or when it cannot be reached, then a models.dev copy in `prices.mjs` when offline (`node tools/update-prices.mjs` renews it). They can differ from what a provider bills you. "Without shrinking" assumes the longer requests would have hit the provider's cache just as often, and uses the higher price some models have for very long requests. Your own servers and flat plans have no price per token, so they are left out. ScaleDown's own charge is not included.
+
+## Documents, scans and pictures
+
+Everything is read on this PC by `DocumentReader.exe`: PDF, Word, Excel, PowerPoint, HTML, CSV, text and pictures. A PDF's own text is used where there is some; only scanned pages and pictures go through the text recognition built into Windows. That makes mistakes, mostly in long codes and file paths, so recognised text is always labelled as such.
+
+- **In a chat that is shrunk:** pictures and files from the older part keep what they say (2,000 characters for a picture, 8,000 for a file, 24,000 in total, newest first; short ones of up to 400 characters are kept on top of that). A model that can see a picture gets the picture itself for as long as it is in the recent part.
+- **For a model that cannot see:** it gets the text instead of an error. Which models that are comes from OpenRouter's list, or from the provider's own refusal, after which the same request goes out once more with text. The same picture always gives the same text, so the provider's cache keeps working. GLM requests are not touched.
+- **As a tool for any AI app:** `read_document(path, question?, pages?)`, over MCP. A short file arrives whole. Of a long one, the app gets the pages that fit its question, or the pages it asks for. This also works where requests are not routed: GLM in ZCode, plan sign-ins, Cursor and Claude Desktop. It opens documents and pictures only, never settings or key files, and nothing on other computers.
+
+**ScaleDown sees the text of a document only after you say yes.** The first long one asks. Until then, and after a no, long documents come in parts chosen on this PC. The same goes for text read from pictures.
+
+Links and macros in documents are never opened. Old `.doc`, `.xls` and `.ppt` files have to be saved in the newer format first. Files over 100 MB are refused.
+
+## Other AI apps
+
+| App | Long chats | Document tool |
+| --- | --- | --- |
+| ZCode | yes | yes |
+| Claude Code, with an Anthropic API key | yes | yes |
+| Codex, with an OpenAI API key or a provider of your own | yes | yes |
+| OpenCode, for providers with an API key | yes | yes |
+| Cline, Roo Code and others with a base URL | yes, with an address you paste in | by hand |
+| Cursor, Claude Desktop | no: their chats go through their own servers | yes |
+| Any of them with a Claude, ChatGPT or GLM plan | no | yes |
+
+- **Connecting** changes one address in the app's own settings file and leaves comments and everything else in it alone. The file is backed up first. Switching off puts back the exact old value, or the very same file if nothing else changed. An address you changed yourself in the meantime is left as it is.
+- **Plans** may only be used by their own app. Claude Code and Codex are therefore asked about once, since their sign-in files are never opened. If one of them later uses a plan anyway, that request passes unchanged and uncounted, the app is disconnected, and a notice says so.
+- **OpenAI's monthly API credits:** OpenAI does not accept Codex with an API key from an organization that gets the API credits of a ChatGPT subscription. That is OpenAI's rule and the same without this gateway.
+- **GLM** goes straight through. If you pay for GLM by use, with a normal key, turn it on under **Providers**. Coding plan addresses are never routed.
+- **Another tool like this one,** such as DietCode, cannot handle the same app at the same time. Connecting then stops with a message.
+
+## Where providers come from
+
+- **ZCode:** the gateway watches ZCode's provider file. ZCode offers no agent connection (ACP) that lists providers, so the file is the source.
+- **Codex:** providers in `~/.codex/config.toml` that have an address and a key in an environment variable are added to ZCode once. Codex's own models use a ChatGPT sign-in instead of a key. Like a GLM subscription, that only works in its own app, so it is left alone and the sign-in file is never opened.
+
+## How a request flows
+
+1. An app calls `http://127.0.0.1:<port>/r/<route>/...`. The gateway looks up the real address in `routes.json` and forwards the request with the app's own credentials. (`/v1/...` still works and goes to OpenAI.)
+2. `shim.mjs` reads the three wire formats these apps use (OpenAI Responses, OpenAI Chat Completions, Anthropic Messages) through one common view, so compaction behaves the same for all of them. It also translates Responses-only fields such as `reasoning` for OpenAI's chat endpoint.
+3. Under the provider's start point, the request is passed on unchanged.
+4. Over it, the request is still sent straight away in full, and `compactor.mjs` prepares a checkpoint **in the background**. Later turns use the checkpoint.
+5. A chat the provider could not handle anyway is the exception: it waits for its checkpoint, up to four minutes, and is then sent.
+6. ZCode gives up on a request that stays silent for five minutes. After four, the gateway opens the reply of a machine of your own and sends a blank every half minute, which readers ignore, until the answer comes.
+7. If ScaleDown is down, too slow or out of credit, the full history is sent. ScaleDown never makes a request fail that would have worked.
+
+### Where shrinking starts
+
+Each model gets its own point: the lowest of the usual one from Settings (150k), 80k for large models (from $0.75 per million input tokens), 70% of what the model takes, and, for your own machines, what they read in 150 seconds. Large models start sooner because every token sent again costs more there. Long waits are no fun and ZCode gives up on silent ones, so a slow machine starts sooner. Chats that start sooner also keep a smaller recent part: a quarter of the start point for slow and small models, three eighths for the others. Tools cannot shrink, so a chat with very many of them starts a little later instead of shrinking every few turns.
+
+`limits.mjs` learns the numbers from use and keeps them in `data/limits.json`: the limit from OpenRouter's list, from the model list of your own machine (asked once a day with the request's own sign-in), or from the provider's own refusal; the reading speed from requests that were mostly new; and how many tokens the provider counts for each one the gateway estimates.
+
+### What a checkpoint contains
+
+- A shrunk chat is recognised again when its app changes a few messages in it. ZCode does that when it switches its tool search off or on. Messages that are new in the shrunk part are kept, and if a tool result there is unknown the chat is sent in full.
+- Kept exactly: system messages, everything up to the first reply, the most recent ~40k tokens (less where shrinking starts sooner), and tool calls together with their results.
+- Quoted word for word: user and assistant messages up to 2,000 characters each (40,000 in total, newest first).
+- Condensed by ScaleDown: older tool traffic and longer messages. Output that `compress` makes less than 30% smaller, such as plain logs, is summarized.
+- Kept word for word even if ScaleDown drops them: the list of tool calls, single lines that differ from the repetitive output around them, such as the one error in a long log, and tool results of up to 400 characters (12,000 characters in total, 4,000 of them for results).
+- Tools: Codex sends its tool list inside the chat, and Claude Code loads tools when it needs them. Both stay available after a shrink.
+
+A checkpoint is reused unchanged until the conversation outgrows the trigger again. That matters: providers discount a prompt whose beginning is identical to last time, and rewriting history every turn would lose that discount. A checkpoint that would still fill 80% of the trigger is condensed further before it is used, so a very long chat loses the cache once instead of twice.
+
+Checkpoints survive restarts. They are stored encrypted in `data/chats/` (AES-256-GCM), with a key that is locked to your Windows account, and deleted after 7 days without use. Started without the app, the gateway keeps them in memory only.
+
+## Settings
+
+The app's Settings page covers the main ones and wins over `.env`. For the rest, edit `.env` in the installed folder and restart the gateway from the tray menu.
+
+| Setting | Default | Why |
+| --- | --- | --- |
+| `SCALEDOWN_TRIGGER_TOKENS` | `150000` | Replaying real ZCode sessions, this gave most of the saving with a third of the compactions a 64k trigger needs. |
+| `SCALEDOWN_PRESERVE_TOKENS` | `40000` | Recent history that is always sent verbatim. |
+| `SCALEDOWN_WAIT_MS` | `240000` | Longest a chat that is too big for its model waits to be shrunk. |
+| `SCALEDOWN_MIN_ARCHIVE_TOKENS` | `20000` | Smaller spans are not worth a cache rebuild. |
+| `SCALEDOWN_COMPRESS_RATE` | `0.5` | Fraction removed. On agent transcripts `0.5` kept 24 of 24 planted facts, `0.7` kept 19, `0.8` kept 14 and `auto` kept 3. |
+| `SCALEDOWN_SUMMARY_MAX_TOKENS` | `4000` | The API maximum. `summarize` is only used to merge old checkpoints, or if `compress` fails. |
+| `SCALEDOWN_TIMEOUT_MS` | `120000` | `summarize` took 22-52 s in testing. |
+| `GATEWAY_EXCLUDE_MODELS` | `(^|/)glm` | Models passed through untouched (regular expression). Setting it overrules the GLM switch. |
+| `GATEWAY_QUIET_MS` | `240000` | When a slow machine of your own is first covered for. |
+| `GATEWAY_PORT` | `8788` | A new install picks a free port and writes it here. After changing it, switch connected apps off and on again. |
+
+## Tool calls
+
+ScaleDown's `toolcall` model always calls a tool and cannot answer in prose, so the gateway only uses it when a request demands exactly one call (`tool_choice` is `required` or names a function, and parallel calls are not enabled). ZCode sends `tool_choice: "auto"`, so its normal turns stay with the chosen model.
+
+## Privacy
+
+- ScaleDown receives older tool output and long messages from conversations over the trigger, from any connected app and routed provider, **including the self-hosted ones** unless you turn that off under Providers. System prompts are not sent. Common key formats are redacted first, but that is pattern matching, not a guarantee.
+- Text read from pictures and documents goes to ScaleDown only after you allow it under Documents. Shrunk chats keep a part of it in their encrypted checkpoints. What another tool, such as ZCode's own file reader, puts into a chat is treated like the rest of that chat.
+- For a forced tool call, ScaleDown receives the conversation without system prompts.
+- Provider keys are forwarded only to that provider. They are never logged or sent to ScaleDown. `.env` holds the ScaleDown key in plain text.
+- `data/` holds usage counts, model names, timings, learned limits, providers' error messages, settings and logs. The only chat content in it is the encrypted checkpoints; turn off **Remember shrunk chats** to delete them. The encryption protects against other accounts and copied files, not against programs running as you. **Shrunk chats** under Activity asks the gateway for their text with a proof that only the app can make, because it alone unlocks the key; a browser or another account at the same address is refused.
+- Once a day the gateway downloads the public price list from OpenRouter, and from models.dev when needed. It sends no key and nothing about your usage.
+- The dashboard answers only on this PC, never returns a key, and refuses changes from other websites.
+- Git ignores `.env`, `routes.json` and `data/`, and the installer is built from a fixed list of program files. `tools/check-secrets.mjs` compares everything git would upload with your real keys before each push (`git config core.hooksPath .githooks`).
+
+[PRIVACY.md](PRIVACY.md) says the same in short.
+
+## Build it yourself
+
+You need Node.js 22 or later and the .NET SDK, 10 or later. `build.cmd` makes `dist-setup\ThriftyPiggy-Setup-<chip>.exe`; it downloads Node.js for the installer from nodejs.org and checks it against the checksum in `tools/build.mjs`. `update.cmd` runs every test, builds, and installs over the running copy. `release.cmd` tests, then pushes a version tag; GitHub builds both setups from it, tries them on a PC without Node.js and .NET, and leaves a draft release.
+
+```sh
+npm test                                        # gateway tests, no network
+npm run build                                   # dashboard, app, document reader and installer for this PC
+node tools/build.mjs x64 arm64                  # the same for both kinds of PC
+npm run test:reader                             # read made-up documents of every kind
+npm run test:app                                # drive the real app against made-up data
+npm run test:setup                              # install, update, roll back and remove in a scratch folder
+node --env-file=.env verify-journey.mjs         # live session: provider cache across a shrink and a restart
+node configure-zcode.mjs --dry-run              # show which providers would be routed
+node configure-zcode.mjs                        # route them (backup in ~/.zcode/backup)
+node configure-zcode.mjs --restore              # put the original addresses back
+node --env-file=.env verify-scaledown.mjs       # three small ScaleDown calls
+node --env-file=.env verify-luna.mjs basic      # live GPT-6 Luna checks
+node --env-file=.env verify-luna.mjs compact    # live compaction, recall and cache check
+node --env-file=.env verify-documents.mjs       # live: a picture across a shrink, and a question about a long PDF
+node --env-file=.env verify-apps.mjs            # live: the real Codex, Claude Code and OpenCode, see the top of the file
+```
+
+## Code
+
+| Where | What |
+| --- | --- |
+| `server.mjs`, `shim.mjs`, `compactor.mjs`, `chat-store.mjs`, `scaledown.mjs`, `routing.mjs` | The gateway |
+| `provider-sync.mjs`, `logos.mjs`, `alerts.mjs` | New providers, their logos, and notices |
+| `limits.mjs` | What each model takes, how fast your machines read, and where shrinking starts |
+| `connections/`, `port.mjs` | Finding, connecting and disconnecting AI apps, and editing their settings files safely |
+| `attachments.mjs`, `documents.mjs`, `mcp.mjs` | Pictures and files in chats, the Documents page and the document tool |
+| `reader.mjs`, `reader/` | Turns files into text (.NET, PdfPig, Windows' own text recognition) |
+| `price-list.mjs`, `pricing.mjs`, `prices.mjs` | Model prices and cost estimates |
+| `metrics.mjs`, `settings.mjs`, `app-api.mjs`, `provider-config.mjs` | Usage history, settings and the dashboard's local API |
+| `checkup.mjs` | Check for problems, and the report without names or addresses |
+| `ui/` | Dashboard and tray panel (React, Tailwind) |
+| `app/` | Windows tray app (.NET, WebView2) |
+| `setup/` | Installer (.NET Framework, which is part of Windows) |
+| `tools/` | Build, release, licence and key-check scripts |
+| `assets/` | Icon artwork; `npm run icons` in `ui/` renders it |
+
+## Licence
+
+[PolyForm Noncommercial 1.0.0](LICENSE): the code is open to read, change and share, and free for any noncommercial use. Commercial use takes a [commercial licence](COMMERCIAL.md).
+
+The dashboard's design and building blocks are adapted from [Corbel](https://21st.dev/@codeandchill/components/corbel-sales-dashboard) by Code and Chill, with parts from [Hover Card](https://21st.dev/@kuratlielia/components/hover-card) by kuratlielia, [Prestige UI](https://github.com/vora-aryan/Prestige-UI) and [Kokonut UI](https://21st.dev/@kokonutd/components/kokonut-ai-context-meter), all under the MIT licence. PDFs are read with [PdfPig](https://github.com/UglyToad/PdfPig) (Apache 2.0). Everything else that comes with the installer is listed with its licence in `THIRD-PARTY.txt` in the install folder.
+
+ScaleDown, ZCode, Claude, Codex and the other names belong to their owners.

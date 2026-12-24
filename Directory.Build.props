@@ -1,0 +1,8 @@
+<Project>
+  <!-- package.json holds the one version number for the gateway, the app and setup. -->
+  <PropertyGroup>
+    <PackageJson>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)package.json'))</PackageJson>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($(PackageJson), '%22version%22:\s*%22([0-9.]+)%22').Groups[1].Value)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

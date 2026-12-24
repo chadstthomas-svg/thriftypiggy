@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One file that needs nothing installed first: it runs on the .NET Framework that is part of Windows,
+       and carries the app with its own .NET, and Node.js for the gateway. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- x64 or arm64: what it installs. Setup itself runs on both. -->
+    <Chip Condition="'$(Chip)' == ''">$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</Chip>
+    <AssemblyName Condition="'$(Slim)' != 'true'">ThriftyPiggy-Setup-$(Chip)</AssemblyName>
+    <!-- The same program without the app inside. It stays on the PC to remove the app again. -->
+    <AssemblyName Condition="'$(Slim)' == 'true'">Uninstall</AssemblyName>
+    <RootNamespace>ThriftyPiggy.Setup</RootNamespace>
+    <Product>ThriftyPiggy</Product>
+    <AssemblyTitle>ThriftyPiggy Setup</AssemblyTitle>
+    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>setup.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <DebugType>none</DebugType>
+    <DefineConstants Condition="'$(BrokenForTest)' == 'true'">$(DefineConstants);BROKEN</DefineConstants>
+    <IntermediateOutputPath>obj\$(Chip)$(Slim)\</IntermediateOutputPath>
+    <Dist>$(MSBuildProjectDirectory)\..\dist\$(Chip)</Dist>
+    <Stage>$(MSBuildProjectDirectory)\obj\stage-$(Chip)</Stage>
+    <PayloadZip>$(MSBuildProjectDirectory)\obj\payload-$(Chip).zip</PayloadZip>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Web.Extensions" />
+    <Using Remove="System.Net.Http" />
+    <AssemblyMetadata Include="Chip" Value="$(Chip)" />
+  </ItemGroup>
+  <!-- Named program files only, so .env, routes.json and data can never end up in the installer. -->
+  <Target Name="PackPayload" Condition="'$(Slim)' != 'true'" BeforeTargets="PrepareForBuild;AssignTargetPaths">
+    <Error Condition="!Exists('$(Dist)\ThriftyPiggy.exe') Or !Exists('$(Dist)\DocumentReader.exe') Or !Exists('..\ui\dist\index.html') Or !Exists('..\obj\node-$(Chip)\node.exe') Or !Exists('..\obj\remover-$(Chip)\Uninstall.exe')" Text="Build the app first: run build.cmd." />
+    <ItemGroup>
+      <Program Include="..\*.mjs;..\package.json;..\LICENSE;..\COMMERCIAL.md;..\obj\THIRD-PARTY.txt;..\obj\remover-$(Chip)\Uninstall.exe" Exclude="..\*.test.mjs;..\verify-*.mjs" />
+      <Connection Include="..\connections\*.mjs" Exclude="..\connections\*.test.mjs" />
+      <WebFile Include="..\ui\dist\**" />
+      <App Include="$(Dist)\**" Exclude="$(Dist)\*.xml" />
+      <NodeFile Include="..\obj\node-$(Chip)\*" />
+    </ItemGroup>
+    <RemoveDir Directories="$(Stage)" />
+    <Copy SourceFiles="@(Program)" DestinationFolder="$(Stage)" />
+    <Copy SourceFiles="@(Connection)" DestinationFolder="$(Stage)\connections" />
+    <Copy SourceFiles="@(WebFile)" DestinationFolder="$(Stage)\ui\dist\%(RecursiveDir)" />
+    <Copy SourceFiles="@(App)" DestinationFolder="$(Stage)\app\%(RecursiveDir)" />
+    <Copy SourceFiles="@(NodeFile)" DestinationFolder="$(Stage)\node" />
+    <!-- setup/check.mjs uses this to check that a version that cannot start is rolled back. -->
+    <WriteLinesToFile Condition="'$(BrokenForTest)' == 'true'" File="$(Stage)\server.mjs" Lines="process.exit(1)" Overwrite="true" />
+    <!-- Dated today. Windows clears old files out of the temp folder, where setup/check.mjs installs. -->
+    <ItemGroup><Staged Include="$(Stage)\**" /></ItemGroup>
+    <Touch Files="@(Staged)" ForceTouch="true" />
+    <ZipDirectory SourceDirectory="$(Stage)" DestinationFile="$(PayloadZip)" Overwrite="true" />
+    <ItemGroup><EmbeddedResource Include="$(PayloadZip)" LogicalName="payload.zip" /></ItemGroup>
+  </Target>
+</Project>

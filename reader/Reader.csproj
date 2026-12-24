@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Reads documents and pictures for the gateway. A separate program, so that a damaged or hostile
+       file can only ever take this down, and so that the tray app stays small. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The version with Windows' own text recognition and PDF drawing. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DocumentReader</AssemblyName>
+    <RootNamespace>DocumentReader</RootNamespace>
+    <AssemblyTitle>Document reader</AssemblyTitle>
+    <SelfContained>false</SelfContained>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <!-- A small file can unpack into gigabytes; this ends the reader instead of filling the PC. -->
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="1610612736" />
+  </ItemGroup>
+</Project>

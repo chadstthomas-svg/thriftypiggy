@@ -1,0 +1,95 @@
+name: Build
+
+# Every change is built and tested for both chips. A version tag also makes a draft release,
+# which a maintainer looks at and publishes.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: x64, runner: windows-latest }
+          - { chip: arm64, runner: windows-11-arm }
+    name: Build and test (${{ matrix.chip }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: { dotnet-version: 11.0.x }
+      - run: node --test
+      - run: node tools/check-secrets.mjs
+      - run: node tools/build.mjs ${{ matrix.chip }}
+      - run: npm run test:setup
+      - run: npm run test:app
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-${{ matrix.chip }}
+          path: dist-setup/ThriftyPiggy-Setup-${{ matrix.chip }}.exe
+          if-no-files-found: error
+
+  # The gateway and its dashboard in a browser, without the Windows app.
+  gateway:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    name: Gateway (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - run: node --test
+      - run: npm run build:ui
+      - run: node tools/smoke.mjs
+
+  # Installs like anyone would, on a PC without Node.js and without .NET.
+  clean-pc:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: x64, runner: windows-latest }
+          - { chip: arm64, runner: windows-11-arm }
+    name: Install on a clean PC (${{ matrix.chip }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: tools }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: 'setup-${{ matrix.chip }}', path: download }
+      - shell: powershell
+        run: ./tools/clean-pc.ps1 -Setup (Resolve-Path download/ThriftyPiggy-Setup-${{ matrix.chip }}.exe)
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [clean-pc, gateway]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: download, merge-multiple: true }
+      # Lets anyone check that a download was built here, from this code: gh attestation verify <file> --repo <this repo>
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: 'download/*.exe' }
+      - run: gh release create "$GITHUB_REF_NAME" download/*.exe --draft --generate-notes --title "ThriftyPiggy ${GITHUB_REF_NAME#v}" --repo "$GITHUB_REPOSITORY"
+        env: { GH_TOKEN: '${{ github.token }}' }

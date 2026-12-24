@@ -1,0 +1,31 @@
+# Secrets: the ScaleDown key lives in .env. Only the empty example is ever committed.
+.env
+.env.*
+*.env
+!.env.example
+*.key
+*.pem
+provider_config*.json
+*.bak
+
+# Local state: provider addresses, usage history, settings, logs, browser cache
+routes.json
+data/
+*.log
+*.log.old
+*.tmp
+*.tmp-*
+
+# Builds
+node_modules/
+/dist/
+/dist-debug/
+/dist-setup/
+*.old-*
+/ui/dist/
+bin/
+obj/
+
+# Replaced by app/ and tools/build-icons.mjs; kept on this PC only
+/tray-app.ps1
+/tools/GenerateIcon.cs
