@@ -4,9 +4,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAlerts } from './alerts.mjs';
+import { addAuto, isAuto, removeAuto } from './auto-models.mjs';
 import { checkUp } from './checkup.mjs';
 import { replaceFile } from './files.mjs';
-import { addProviderToConfig, defaultConfigPath, listProviders, readConfig, updateProviderInConfig, writeConfig } from './provider-config.mjs';
+import { addProviderToConfig, defaultConfigPath, listProviders, modelsOf, readConfig, updateProviderInConfig, writeConfig } from './provider-config.mjs';
 import { createLimits } from './limits.mjs';
 import { asCounted, billing } from './pricing.mjs';
 import { isGatewayUrl, isGlm, readRoutes, restoreProviders, routeProviders, writeRoutes } from './routing.mjs';
@@ -23,13 +24,6 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const SAFE = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin' };
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-// A provider's own list, plus built-in models ZCode only records in its order, minus any switched off.
-function modelsOf(data, rule) {
-  const states = new Map(data.config.modelConfigRules.providerModelRules.filter(item => item.providerId === rule.providerId).map(item => [item.modelId, item.config?.enabled !== false]));
-  const enabled = [...states].filter(([, on]) => on).map(([id]) => id);
-  return [...new Set([...(rule.config?.personalModelIds ?? []), ...enabled, ...(rule.config?.modelOrder ?? [])])].filter(id => states.get(id) !== false);
-}
-
 class ApiError extends Error {
   constructor(status, message) {
     super(message);
@@ -39,7 +33,7 @@ class ApiError extends Error {
 
 // Serves the dashboard and its data. Everything here is loopback only, API keys are never
 // returned, and changes need a header that other websites cannot send.
-export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl, settingsPath = null, envPath = ENV_PATH, uiRoot = UI_ROOT, store = null, alerts = createAlerts(), logos = null, sync = null, serial = task => task(), limits = createLimits({ config }), version = '', billingOf = () => 'list', prices = () => Date.now(), handover = () => {}, leaving = () => false, documents = { available: false }, connections = null }) {
+export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl, settingsPath = null, envPath = ENV_PATH, uiRoot = UI_ROOT, store = null, alerts = createAlerts(), logos = null, sync = null, serial = task => task(), limits = createLimits({ config }), version = '', billingOf = () => 'list', prices = () => Date.now(), handover = () => {}, leaving = () => false, documents = { available: false }, connections = null, auto = null, autoModels = null }) {
   const gateway = () => ({
     pid: process.pid, startedAt, scaledownKeyConfigured: Boolean(config.scaledownApiKey),
     compactionEnabled: config.compactionEnabled, compacting: compactor.active(),
@@ -104,7 +98,8 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
       seen.push({ at, after, parts, start, window, rate });
     }
     const biggest = id => recent[id]?.reduce((big, event) => (!big || event.after > big.after ? event : big), null) ?? null;
-    return listProviders(data).map(provider => {
+    const own = data.config.providerConfigRules.providerRules.find(isAuto)?.providerId;
+    return listProviders(data).filter(provider => provider.providerId !== own).map(provider => {
       const viaGateway = isGatewayUrl(provider.baseUrl);
       const rule = data.config.providerConfigRules.providerRules.find(item => item.providerId === provider.providerId);
       const baseUrl = viaGateway ? routes[provider.providerId] ?? null : provider.baseUrl;
@@ -180,6 +175,17 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
     if (!rules.length) return;
     restoreProviders({ config: { providerConfigRules: { providerRules: rules } } }, routes);
     await writeConfig(defaultConfigPath(), data);
+  });
+
+  /** Puts Auto into ZCode's list, or takes it out. The first time it gets staircases and limits to begin with. */
+  const setAuto = on => serial(async () => {
+    const data = await readConfig(defaultConfigPath()).catch(error => { throw error.code === 'ENOENT' ? new ApiError(409, 'Auto needs ZCode, which was not found on this PC.') : error; });
+    if (on && config.autoSteps === null) {
+      const { steps, limits: most } = autoModels.suggest();
+      if (!steps.quick.length && !steps.work.length) throw new ApiError(409, 'No provider goes through ThriftyPiggy yet. Connect ZCode under Apps first.');
+      saveSettings(config, { autoSteps: steps, autoLimits: most }, settingsPath);
+    }
+    if (on ? addAuto(data) : removeAuto(data)) await writeConfig(defaultConfigPath(), data);
   });
 
   async function testProvider(id, model, port) {
@@ -290,6 +296,7 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
       if (area === 'providers' && !id) return { gateway: gateway(), providers: await providerList(), others: await otherRoutes() };
       if (area === 'apps' && connections) return { gateway: gateway(), ...await appList(), documents: documents.available, tool: { name: TOOL_NAME, ...toolCommand() } };
       if (area === 'prices') return { models: prices.all() };
+      if (area === 'auto' && auto) return { gateway: gateway(), on: Boolean(autoModels.password()), ...auto.status(), limits: config.autoLimits };
       if (area === 'notices') return { notices: await notices() };
       if (area === 'chats') return shrunk(req, id);
       if (area === 'settings') return { gateway: gateway(), settings: publicSettings(config) };
@@ -315,6 +322,10 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
       if (body.routeGlm === false) await releaseGlm();
       if (['yes', 'no'].includes(body.shrinkDocuments)) alerts.answered('documents');
       return { settings };
+    }
+    if (area === 'auto' && auto) {
+      if (method === 'PUT' && !id) { await setAuto(body.on === true); return { on: Boolean(autoModels.password()) }; }
+      if (method === 'POST' && id === 'wake') { auto.wake(typeof body.provider === 'string' ? body.provider : ''); return { ok: true }; }
     }
     if (method === 'POST' && area === 'notices' && ['shown', 'hide'].includes(id)) {
       if (!Array.isArray(body.ids)) throw new ApiError(400, 'Name the notices.');

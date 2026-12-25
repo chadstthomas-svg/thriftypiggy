@@ -76,6 +76,12 @@ export function priceRequest({ baseUrl, model, plan = false, as = null, prices =
   return { source, paid: now, full: inFull, reply: sent.output * rates[3] / 1e6, cacheCut: sum(rates, { ...sent, cached: 0, written: 0 }) - now };
 }
 
+/** What many requests to one model cost together, in dollars, or null where nothing is paid per token or no price is known. */
+export function costOf({ baseUrl, model, plan = false, prices = BUNDLED, requests, sent }) {
+  const found = baseUrl && billing(baseUrl, plan) === 'list' ? prices.find(baseUrl, model) : null;
+  return found ? sum(at(found.tiers, sent.input / requests), sent) : null;
+}
+
 /** The same worth for many requests to one model together. Null where every token is paid for, or without a price. */
 export function worthOf({ baseUrl, model, plan = false, as = null, prices = BUNDLED, requests, sent, full }) {
   const found = baseUrl && billing(baseUrl, plan) !== 'list' ? prices.find(baseUrl, model, { as, loosely: true }) : null;

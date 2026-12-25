@@ -8,6 +8,8 @@ const idList = value => Array.isArray(value) && value.length <= 200 && value.eve
 const startOf = integer(20000, 1000000);
 const starts = value => value !== null && typeof value === 'object' && !Array.isArray(value) && idList(Object.keys(value)) && Object.values(value).every(startOf);
 const names = value => value !== null && typeof value === 'object' && !Array.isArray(value) && idList(Object.keys(value)) && idList(Object.values(value));
+const steps = value => value === null || (typeof value === 'object' && ['quick', 'work'].every(kind => idList(value[kind]) && value[kind].every(id => id.includes('|'))));
+const sums = value => value !== null && typeof value === 'object' && !Array.isArray(value) && idList(Object.keys(value)) && Object.values(value).every(sum => Number.isFinite(sum) && sum >= 0 && sum <= 1e12);
 const RULES = {
   compactionEnabled: value => typeof value === 'boolean',
   triggerTokens: startOf,
@@ -29,6 +31,10 @@ const RULES = {
   // Start points set by hand, for "provider|model" or for a whole provider; every other model gets one worked out for it.
   modelStarts: starts,
   providerStarts: starts,
+  // Who answers for Auto, in this order: { quick, work } with "provider|model", or null until Auto was switched on once.
+  autoSteps: steps,
+  // The most Auto may use in a day: `total` in dollars, and `models` in dollars, or in tokens where nothing is paid for them.
+  autoLimits: value => value !== null && typeof value === 'object' && (value.total === null || (Number.isFinite(value.total) && value.total >= 0)) && sums(value.models),
   // For a model of a plan or of the user's own, "provider|model": the public model whose price says what it is worth.
   priceAs: names
 };

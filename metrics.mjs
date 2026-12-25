@@ -307,21 +307,38 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     /**
      * `purpose` is what the app needed the request for, if it says so, `shrinking` that its chat was just being shrunk, and `early`
      * that a shrink would have cost more than it could save yet.
+     * `auto` is there when Auto picked the model, with the reason why it was not the first one, or ''.
      * `before`, `after`, `parts` and `start` are the gateway's estimates, `usage` and `window` the model's own count.
      */
-    request({ provider, model, purpose = null, status, ms, before = 0, after = before, compacted = false, shrinking = false, early = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, window = 0, waited = 0, read = 0 }) {
+    request({ provider, model, purpose = null, status, ms, before = 0, after = before, compacted = false, shrinking = false, early = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, window = 0, waited = 0, read = 0, auto = null }) {
       const failed = Boolean(error) || status >= 400;
       add(provider, {
         requests: 1, errors: failed ? 1 : 0, ...sizesOf({ status, error, usage, before, after }), compacted: compacted && !failed ? 1 : 0, ms, toolcalls: toolcall ? 1 : 0,
         ...(usage ? { input: usage.input, cached: usage.cached, output: usage.output, metered: 1 } : {})
       }, { kind: toolcall ? 'toolcall' : 'request', model, ...(purpose ? { purpose } : {}), status, ms, before, after, compacted, ...(shrinking ? { shrinking } : {}), ...(early ? { early } : {}), ...(usage ? { usage } : {}), ...(error ? { error } : {}), ...(failed && reason ? { reason } : {}),
-        ...(parts ? { parts } : {}), ...(start ? { start } : {}), ...(window ? { window } : {}), ...(waited ? { waited } : {}), ...(read ? { read } : {}) });
+        ...(parts ? { parts } : {}), ...(start ? { start } : {}), ...(window ? { window } : {}), ...(waited ? { waited } : {}), ...(read ? { read } : {}), ...(auto === null ? {} : { auto }) });
     },
     compaction({ provider, method, archived, ms }) {
       add(provider, { compactions: 1 }, { kind: 'compaction', method, archived, ms });
     },
     compactionFailed({ provider, error }) {
       add(provider, { failures: 1 }, { kind: 'compaction_failed', error });
+    },
+
+    /** The tokens since midnight: "provider|model" -> { requests, sent }. */
+    today() {
+      absorb();
+      const used = {};
+      for (const [key, bucket] of Object.entries(state.buckets)) {
+        const split = key.indexOf('|');
+        if (Number(key.slice(0, split)) * HOUR < startOfDay(now())) continue;
+        for (const [model, { requests, sent }] of Object.entries(bucket.models ?? {})) {
+          const total = used[`${key.slice(split + 1)}|${model}`] ??= { requests: 0, sent: Object.fromEntries(TOKENS.map(field => [field, 0])) };
+          total.requests += requests;
+          for (const field of TOKENS) total.sent[field] += sent[field] ?? 0;
+        }
+      }
+      return used;
     },
 
     /** The log itself: oldest first, in estimated sizes and without prices. */

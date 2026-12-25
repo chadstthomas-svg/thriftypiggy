@@ -7,7 +7,9 @@ https://github.com/user-attachments/assets/ac98a126-4121-4841-ac0e-99381c6a771a
 Long AI chats are expensive: every new message sends the whole history again. ThriftyPiggy is a small Windows app that sits between your AI apps and their providers and makes long histories shorter, with [ScaleDown](https://scaledown.ai) doing the shrinking. It also reads PDFs, Office files, scans and pictures on your PC and gives your AI apps the parts that matter.
 
 - **Works with** Claude Code, Codex, OpenCode, ZCode, Cline, Roo Code and anything else that lets you set a base URL. Cursor and Claude Desktop get the document tool.
-- **Your providers and your keys stay as they are.** Requests go where they went before. A Claude, ChatGPT or GLM plan is never routed or changed.
+- **Your providers and your keys stay as they are.** Requests go where they went before, unless you pick Auto.
+- **Auto, one model for ZCode** that uses your own machines, your plans and paid models in the order you set, and goes on with the next when a plan is used up, a provider has problems or a daily limit is reached.
+- A Claude, ChatGPT or GLM plan is never routed or changed.
 - **Shows what it does:** tokens and money saved, cache hits, and the exact text that replaced the older part of a chat.
 - **Easy to leave:** one button gives every app its own settings back.
 
@@ -49,6 +51,7 @@ Your AI apps can stay open. The old gateway hands its port to the new one and fi
 - **Activity:** the last 500 events, with problems picked out. ZCode says what it needs a request for, so those for a helper agent, its memory, a web page or a chat's title are marked. Point at a request to see its cost, in green when it was cheaper than the chat in full. The first request after a shrink costs more once, because the provider reads the shrunk chat afresh: it turns green when those that follow have made up for it, and red when the chat is shrunk again before that. Red also marks a long chat that went out in full, unless it was just being shrunk. **Shrunk chats** shows the text a model gets instead of the older part of a chat.
 - **Apps:** the AI apps found on this PC, each with a switch for shrinking long chats and one for the document tool. **Put everything back** disconnects all of them at once and takes the tool out again; removing the app in Windows does the same first.
 - **Providers:** add, edit, test and route ZCode's providers. Providers you add in ZCode later are routed by themselves once ZCode is connected. Ones you switch off stay off. Logos are read from the ZCode on this PC and are not part of this project. **Shrink long chats** can be turned off per provider, so nothing from it goes to ScaleDown. Below it is the point where chats start to shrink. It is worked out for each model, and **Change** overrules it for the one you pick. Plans and your own machines also show which public model their tokens are valued like; **Change** picks another.
+- **Auto:** puts one entry into ZCode's model list that picks a model for you, see [below](#auto). Here you set who is asked in which order, and what Auto may use in a day.
 - **Documents:** drop a file to see and copy its text, and choose whether ScaleDown may shorten long documents.
 - **Settings:** when and how much to shrink, ScaleDown key, theme, start with Windows, restart. **Check for problems** looks at the gateway, the key, the document reader, every connected app and its last request, and offers a fix next to each problem. Its report for a bug report has no chats, keys, addresses or names of your own, and you see all of it before you copy it.
 
@@ -63,6 +66,27 @@ Tokens sent and cache hits come from the providers' own usage reports. What was 
 Costs are estimates too. For requests that go straight to a model's maker, prices come once a day from [models.dev](https://models.dev), which follows the makers' own lists. For the rest they come from [OpenRouter's public list](https://openrouter.ai/api/v1/models), then from models.dev for a model it lacks or when it cannot be reached. Offline, a models.dev copy in `prices.mjs` is used (`node tools/update-prices.mjs` renews it). They can differ from what a provider bills you. "Without shrinking" is the same request with the left-out text in it. That text counts as read from the provider's cache wherever the shrunk part was, and for the first request after a shrink so does everything the request before it had. It uses the higher price some models have for very long requests. ScaleDown's own charge is not included.
 
 Flat plans and your own machines charge nothing per token. What they save is shown in dollars as well, marked "at list price" and kept apart from money you paid: it is what the same tokens cost where the same model is sold. A model nobody sells shows tokens only, until you pick a similar one under **Providers**. MiniMax has its plan and pay by use at the same address, so there the beginning of the key decides (`sk-cp-` is the plan).
+
+## Auto
+
+Switch it on under **Auto** and pick **Auto** in ZCode, under ThriftyPiggy. Every request then goes to the first model that is free, in one of two lists:
+
+- **Quick things:** questions, short chats until a file is changed, chat titles, web pages, and helpers that only read. To begin with: your own machines, your plans, the cheapest paid model.
+- **Real work:** chats that change files, long ones, and helpers that write. To begin with: your plans, the cheapest paid model, your own machines, then a dearer model.
+
+What it does by itself:
+
+- **A plan or credit is used up:** the next model answers, without ZCode noticing. MiniMax is asked when it is back, and other providers often say it in their refusal; otherwise Auto looks again after an hour.
+- **A provider is overloaded, cannot be reached or stays silent:** the same. It is tried again after a minute, and less often the longer that goes on. If it is only busy for a few seconds, Auto waits.
+- **An answer breaks off:** as long as nothing of it was shown, another model takes over. After that ZCode has to ask again, and Auto picks someone else.
+- **Nobody is left:** you are told who is out and until when.
+- **A chat keeps its model** until your message is answered. Your next message goes back to the first model that is free. ZCode's memory asks whoever answered last, because the chat is still in that model's cache.
+- **Helpers with a model of their own keep it.** Their requests do not pass through Auto, and it leaves a machine of yours alone while one of them is using it.
+- **Limits for a day** are in dollars for paid models and in tokens for the rest. Everything counts, but only Auto stops: a model you pick by name always answers.
+
+**Activity** says which model answered, and why it was not the first one. GLM, Claude plans and ChatGPT sign-ins are never part of Auto. Of the plans, only MiniMax is there to begin with, because its terms allow any tool you work with yourself; look at the terms of others before you add them.
+
+Auto speaks OpenAI's Responses API to ZCode. For all other models `translate.mjs` turns that into chat completions and the answer back while it is being written. It asks through the gateway's own address for each provider, so shrinking, pictures and costs work as always. The entry in ZCode has a password of its own, because Auto uses your keys: no other program and no website can ask it anything.
 
 ## Documents, scans and pictures
 
@@ -165,7 +189,8 @@ ScaleDown's `toolcall` model always calls a tool and cannot answer in prose, so 
 - ScaleDown receives older tool output and long messages from conversations over the trigger, from any connected app and routed provider, **including the self-hosted ones** unless you turn that off under Providers. System prompts are not sent. Common key formats are redacted first, but that is pattern matching, not a guarantee.
 - Text read from pictures and documents goes to ScaleDown only after you allow it under Documents. Shrunk chats keep a part of it in their encrypted checkpoints. What another tool, such as ZCode's own file reader, puts into a chat is treated like the rest of that chat.
 - For a forced tool call, ScaleDown receives the conversation without system prompts.
-- Provider keys are forwarded only to that provider. They are never logged or sent to ScaleDown. `.env` holds the ScaleDown key in plain text.
+- Provider keys are forwarded only to that provider. They are never logged or sent to ScaleDown. Auto reads them from ZCode's settings when it asks a model, and writes them down nowhere.
+- A chat on Auto may go to every model in its lists. `.env` holds the ScaleDown key in plain text.
 - `data/` holds usage counts, model names, timings, learned limits, providers' error messages, settings and logs. The only chat content in it is the encrypted checkpoints; turn off **Remember shrunk chats** to delete them. The encryption protects against other accounts and copied files, not against programs running as you. **Shrunk chats** under Activity asks the gateway for their text with a proof that only the app can make, because it alone unlocks the key; a browser or another account at the same address is refused.
 - Once a day the gateway downloads the public price list from OpenRouter, and from models.dev when needed. It sends no key and nothing about your usage.
 - The dashboard answers only on this PC, never returns a key, and refuses changes from other websites.
@@ -187,6 +212,7 @@ npm run test:setup                              # install, update, roll back and
 npm run build:site                              # the web page with the savings simulator, in ui/site-dist
 node tools/media/make.mjs                       # its picture and film, and the picture of the app above
 node --env-file=.env verify-journey.mjs         # live session: provider cache across two shrinks and a restart, and ZCode's memory
+node verify-auto.mjs                            # live: a small chat with tools through every model of Auto, and a handover
 node verify-cache.mjs                           # what the providers' caches do when a chat's end or thinking level changes
 node configure-zcode.mjs --dry-run              # show which providers would be routed
 node configure-zcode.mjs                        # route them (backup in ~/.zcode/backup)
@@ -204,7 +230,8 @@ node --env-file=.env verify-apps.mjs            # live: the real Codex, Claude C
 | --- | --- |
 | `server.mjs`, `shim.mjs`, `compactor.mjs`, `recognise.mjs`, `chat-store.mjs`, `scaledown.mjs`, `routing.mjs` | The gateway |
 | `provider-sync.mjs`, `logos.mjs`, `alerts.mjs` | New providers, their logos, and notices |
-| `limits.mjs` | What each model takes, how fast your machines read, and where shrinking starts |
+| `limits.mjs`, `payback.mjs` | What each model takes, how fast your machines read, where shrinking starts and when it pays |
+| `auto.mjs`, `auto-models.mjs`, `auto-route.mjs`, `translate.mjs` | Auto: who answers, the models in ZCode, asking them, and the two APIs |
 | `connections/`, `port.mjs` | Finding, connecting and disconnecting AI apps, and editing their settings files safely |
 | `attachments.mjs`, `documents.mjs`, `mcp.mjs` | Pictures and files in chats, the Documents page and the document tool |
 | `reader.mjs`, `reader/` | Turns files into text (.NET, PdfPig, Windows' own text recognition) |

@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFil
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Readable, Transform, pipeline } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAppApi } from './app-api.mjs';
@@ -15,7 +15,7 @@ import { createLimits } from './limits.mjs';
 import { createMetrics, extractUsage } from './metrics.mjs';
 import { LIVE, PORT } from './port.mjs';
 import { createPriceList } from './price-list.mjs';
-import { billing, planKey, priceRequest, worthOf } from './pricing.mjs';
+import { billing, costOf, planKey, priceRequest, worthOf } from './pricing.mjs';
 import { createRouteTable, ROUTES_PATH } from './routing.mjs';
 import { ScaleDownError, selectTool } from './scaledown.mjs';
 import { loadSettings, prepareFirstStart, saveSettings } from './settings.mjs';
@@ -25,6 +25,9 @@ import { createSideRequests, isMemoryOfChat, purposeOf } from './side-requests.m
 import { createProviderSync, HOLD_PATH } from './provider-sync.mjs';
 import { createReader } from './reader.mjs';
 import { formatFor, markShrunk, normalizeParams, planSignIn } from './shim.mjs';
+import { createAuto } from './auto.mjs';
+import { AUTO, createAutoRoute } from './auto-route.mjs';
+import { createAutoModels } from './auto-models.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? '';
 const GLM_MODEL = /(^|\/)glm/i;
@@ -58,6 +61,8 @@ export function loadConfig(env = process.env) {
     modelStarts: {},
     providerStarts: {},
     priceAs: {},
+    autoSteps: null,
+    autoLimits: { total: null, models: {} },
     rememberChats: true,
     readPictures: true,
     shrinkDocuments: 'ask',
@@ -112,6 +117,9 @@ function sendJson(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
   res.end(body);
 }
+
+/** MiniMax takes chat completions at another address than the one ZCode uses, with the same key. */
+export const addressFor = (upstream, path) => (path === '/chat/completions' && /^https:\/\/api\.minimax(?:i\.com|\.io)\/anthropic\/*$/.test(upstream) ? upstream.replace(/\/anthropic\/*$/, '/v1') : upstream.replace(/\/+$/, ''));
 
 const sendError = (res, status, code, message) => sendJson(res, status, { error: { type: 'gateway_error', code, message } });
 
@@ -281,7 +289,7 @@ function forward(req, res, target, payload, config, tap = null, waiting = null, 
   });
 }
 
-export function createGatewayServer(config = loadConfig(), fetchImpl = globalThis.fetch, logger = console, lookupRoute = createRouteTable(), { metricsPath = null, settingsPath = null, envPath, uiRoot, chatsPath = null, chatKey = null, alertsPath = null, logosPath = null, pricesPath = null, limitsPath = null, connectionsPath = null, syncProviders = false, reader = { available: false } } = {}) {
+export function createGatewayServer(config = loadConfig(), fetchImpl = globalThis.fetch, logger = console, lookupRoute = createRouteTable(), { metricsPath = null, settingsPath = null, envPath, uiRoot, chatsPath = null, chatKey = null, alertsPath = null, logosPath = null, pricesPath = null, limitsPath = null, connectionsPath = null, autoPath = null, zcodePath = undefined, zcodeSettings = null, syncProviders = false, reader = { available: false } } = {}) {
   loadSettings(config, settingsPath, logger);
   const stats = createStats();
   const upstreamOf = provider => lookupRoute(provider) ?? (provider === 'openai' ? config.openaiBaseUrl : null);
@@ -327,11 +335,22 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
   const store = chatsPath ? createChatStore({ dir: chatsPath, key: chatKey, enabled: () => config.rememberChats, logger }) : null;
   const compactor = createCompactor(config, fetchImpl, logger, stats, store, attachments);
   const sides = createSideRequests();
+
+  // Auto: which models there are, who answers, and how the request gets there.
+  const working = new Map(); // provider -> requests it is answering now
+  const autoModels = createAutoModels({ configPath: zcodePath, read: zcodeSettings, routeOf: lookupRoute, billingOf, limits, prices, logger });
+  const usedToday = () => Object.fromEntries(Object.entries(metrics.today()).map(([id, { requests, sent }]) => {
+    const [provider, model] = [id.slice(0, id.indexOf('|')), id.slice(id.indexOf('|') + 1)];
+    return [id, { requests, tokens: sent.input + sent.output, dollars: costOf({ ...pricedLike(provider, model), requests, sent }) }];
+  }));
+  const auto = createAuto({ config, path: autoPath, logger, list: autoModels.list, spent: usedToday, busy: provider => (working.get(provider) ?? 0) > 0,
+    planOf: id => limits.plan(id.slice(0, id.indexOf('|')), id.slice(id.indexOf('|') + 1)) });
+  const autoRoute = createAutoRoute({ auto, providers: autoModels.providers, password: autoModels.password, secret: randomBytes(24).toString('hex'), readSeconds: autoModels.readSeconds, fetchImpl, logger });
   let leaving = false;
   let active = 0;
   const startedAt = new Date().toISOString();
   const documents = createDocuments({ reader, config, fetchImpl, logger, onLong: askAboutDocuments });
-  const appApi = createAppApi({ documents, connections, config, metrics, compactor, startedAt, fetchImpl, settingsPath, envPath, uiRoot, store, alerts, logos, sync, serial, limits, version: VERSION, prices, billingOf, handover, leaving: () => leaving });
+  const appApi = createAppApi({ documents, connections, config, metrics, compactor, startedAt, fetchImpl, settingsPath, envPath, uiRoot, store, alerts, logos, sync, serial, limits, version: VERSION, prices, billingOf, auto, autoModels, handover, leaving: () => leaving });
 
   // Frees the port at once for a newer gateway, while replies in progress run to their end.
   function handover() {
@@ -394,10 +413,16 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
     // /r/<providerId>/... goes to that provider; /v1/... is the original OpenAI route.
     const match = /^\/r\/([^/]+)(\/.*)$/.exec(url.pathname);
     const provider = match ? decodeURIComponent(match[1]) : 'openai';
+    if (provider === AUTO) {
+      const payload = req.method === 'POST' ? await readBody(req, config.maxRequestBytes) : '';
+      return payload === null ? sendError(res, 413, 'request_too_large', 'Request body exceeds the local gateway limit.') : autoRoute.handle(req, res, match[2], payload);
+    }
+    const pickedBy = autoRoute.readMark(req.headers);
+    const by = pickedBy === null ? {} : { auto: pickedBy };
     const upstream = match ? lookupRoute(provider) : url.pathname.startsWith('/v1/') ? config.openaiBaseUrl : null;
     if (!upstream) return sendError(res, 404, 'unknown_route', match ? `Provider "${provider}" is not in routes.json. Run: node configure-zcode.mjs` : 'Route not found.');
     const path = match ? match[2] : url.pathname.slice(3);
-    let target = new URL(upstream.replace(/\/+$/, '') + path + url.search);
+    let target = new URL(addressFor(upstream, path) + path + url.search);
     // Codex tries a lasting connection first and goes on without one when it is told so.
     if (req.headers.upgrade) return sendError(res, 426, 'no_websocket', 'This gateway answers normal requests only.');
     const plan = planSignIn(req.headers);
@@ -506,14 +531,14 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         const alike = shrinks && isMemoryOfChat(req.headers) ? likeTheChat({ session, provider, model, body, format }) : null;
         const outgoing = alike ? asTheChat(alike) : await asItCame();
         if (res.destroyed) {
-          metrics.request({ provider, model, purpose, status: 0, ms: Date.now() - started, ...tokens, error: 'cancelled' });
+          metrics.request({ provider, model, ...by, purpose, status: 0, ms: Date.now() - started, ...tokens, error: 'cancelled' });
           return logger.info(`[gateway] ${provider} ${path} model=${model} client_closed while shrinking elapsed_ms=${Date.now() - started}`);
         }
         try {
           const call = await forcedToolCall(outgoing, path, config, fetchImpl);
           if (call) {
             stats.toolcalls += 1;
-            metrics.request({ provider, model, status: 200, ms: Date.now() - started, toolcall: true });
+            metrics.request({ provider, model, ...by, status: 200, ms: Date.now() - started, toolcall: true });
             logger.info(`[gateway] ${provider} ${path} model=${model} status=200 toolcall=scaledown`);
             return body.stream ? streamToolCall(res, call, body.stream_options?.include_usage === true) : sendJson(res, 200, call);
           }
@@ -525,6 +550,10 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
     }
 
     stats.requests += 1;
+    if (format) {
+      working.set(provider, (working.get(provider) ?? 0) + 1);
+      res.once('close', () => working.set(provider, working.get(provider) - 1));
+    }
     const wait = () => (format && billing(upstream) === 'own' ? keepWaiting(res, streamed, Math.max(0, config.quietMs - (Date.now() - started))) : null);
     let tap = format ? usageTap() : null;
     let waiting = wait();
@@ -547,14 +576,14 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         else if (status < 300) alerts.clear(provider);
         if (status < 300) keep?.();
         const usage = tap.usage();
-        metrics.request({ provider, model, purpose, status, ms: Date.now() - started, ...tokens, usage, reason });
+        metrics.request({ provider, model, ...by, purpose, status, ms: Date.now() - started, ...tokens, usage, reason });
         limits.learn({ provider, model, status, ms: Date.now() - started - (tokens.waited ?? 0), after: tokens.after, usage, reason });
       }
       const size = compaction.before ? ` tokens~${compaction.before}${compaction.compacted ? `->${compaction.after}` : ''}${compaction.waited ? ` waited_ms=${compaction.waited}` : ''}${compaction.early ? ' shrinks_later' : ''}` : '';
-      logger.info(`[gateway] ${provider} ${path} model=${model}${purpose && purpose !== 'chat' ? ` for=${purpose}` : ''} status=${status}${size}${waiting?.opened ? ' kept_waiting' : ''} elapsed_ms=${Date.now() - started}`);
+      logger.info(`[gateway] ${provider} ${path} model=${model}${purpose && purpose !== 'chat' ? ` for=${purpose}` : ''}${pickedBy === null ? '' : ' by=auto'} status=${status}${size}${waiting?.opened ? ' kept_waiting' : ''} elapsed_ms=${Date.now() - started}`);
     } catch (error) {
       if (format) {
-        const outcome = { provider, model, purpose, status: res.headersSent && !waiting?.opened ? res.statusCode : 0, ms: Date.now() - started, ...tokens, error: res.destroyed ? 'cancelled' : 'unreachable' };
+        const outcome = { provider, model, ...by, purpose, status: res.headersSent && !waiting?.opened ? res.statusCode : 0, ms: Date.now() - started, ...tokens, error: res.destroyed ? 'cancelled' : 'unreachable' };
         metrics.request(outcome);
         limits.learn({ ...outcome, ms: outcome.ms - (tokens.waited ?? 0) });
       }
@@ -583,6 +612,8 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
   server.requestTimeout = 0;
   server.compactor = compactor;
   server.metrics = metrics;
+  server.auto = auto;
+  server.autoModels = autoModels;
   server.handover = handover;
   server.on('listening', () => { sync?.start(); if (syncProviders) void connections?.refreshTools(); });
   server.on('close', () => sync?.stop());
@@ -622,7 +653,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (prepareFirstStart({ path: `${data}/settings.json`, traces: [`${data}/metrics.json`, ROUTES_PATH], holdPath: HOLD_PATH })) logger.info('[gateway] first start; nothing is routed until an app is connected');
   const server = createGatewayServer(config, undefined, logger, undefined, { metricsPath: `${data}/metrics.json`, settingsPath: `${data}/settings.json`, envPath: process.env.GATEWAY_ENV_PATH, chatsPath: `${data}/chats`, chatKey: await readChatKey(),
     alertsPath: `${data}/alerts.json`, logosPath: `${data}/logos`,
-    limitsPath: `${data}/limits.json`, connectionsPath: `${data}/connections.json`, reader: createReader({ logger }),
+    limitsPath: `${data}/limits.json`, connectionsPath: `${data}/connections.json`, autoPath: `${data}/auto.json`, reader: createReader({ logger }),
     // Test copies use the bundled prices and stay offline.
     pricesPath: LIVE ? `${data}/prices.json` : null,
     // Only the real gateway may edit ZCode's providers; test copies run on other ports.

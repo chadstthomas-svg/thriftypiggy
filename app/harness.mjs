@@ -54,7 +54,7 @@ const w=n=>({js:async x=>{const t=await (await fetch(`${D}/${n}`,{method:'POST',
 const tray=w('tray'),main=w('main');await fetch(D+'/tray/show');
 const log=(n,ok,x='')=>{if(!ok)process.exitCode=1;console.log(ok?'PASS':'FAIL',n,x)};
 // Waits for the button like a person would: it can still be on its way, or greyed out while the last change is saved.
-const click=async(w,label)=>Boolean((await until(()=>w.js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.innerText).trim().startsWith(${JSON.stringify(label)}));if(!b||b.disabled)return false;b.click();return true})()`),5000))[0]);
+const click=async(w,label)=>Boolean((await until(()=>w.js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.innerText).trim().startsWith(${JSON.stringify(label)}));if(!b||b.disabled||b.ariaDisabled==='true')return false;b.click();return true})()`),5000))[0]);
 const text=w=>w.js('document.body.innerText');
 // Pressed once: a second press that arrives late would lead the window away from the page a test has gone to.
 const openDashboard = async () => {

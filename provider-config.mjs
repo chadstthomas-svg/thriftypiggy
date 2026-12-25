@@ -189,6 +189,13 @@ export function summarizeProvider(rule) {
   };
 }
 
+/** A provider's own list, plus built-in models ZCode only records in its order, minus any switched off. */
+export function modelsOf(data, rule) {
+  const states = new Map(data.config.modelConfigRules.providerModelRules.filter(item => item.providerId === rule.providerId).map(item => [item.modelId, item.config?.enabled !== false]));
+  const enabled = [...states].filter(([, on]) => on).map(([id]) => id);
+  return [...new Set([...(rule.config?.personalModelIds ?? []), ...enabled, ...(rule.config?.modelOrder ?? [])])].filter(id => states.get(id) !== false);
+}
+
 export function listProviders(data) {
   const config = ensureShape(data);
   return config.providerConfigRules.providerRules.map(summarizeProvider);
