@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createMetrics } from './metrics.mjs';
 import { PRICES } from './prices.mjs';
 import { createPriceList } from './price-list.mjs';
-import { billing, planKey, priceRequest, tokensOf, worthOf } from './pricing.mjs';
+import { asCounted, billing, planKey, priceRequest, tokensOf, worthOf } from './pricing.mjs';
 
 const OPENAI = 'https://api.openai.com/v1';
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
@@ -22,7 +22,24 @@ test('a request is priced by fresh, cached, written and reply tokens', () => {
 test('the cost without shrinking uses the higher price for very long requests', () => {
   const cost = priceRequest({ baseUrl: OPENAI, model: 'gpt-6-luna', usage: { input: 100000, cached: 50000, output: 0 }, before: 500000, after: 100000 });
   near(cost.paid, (50000 * short[0] + 50000 * short[1]) / 1e6);
-  near(cost.full, (250000 * long[0] + 250000 * long[1]) / 1e6);
+  near(cost.full, (50000 * long[0] + 450000 * long[1]) / 1e6);
+});
+
+test('in full, the same new text would have been read afresh, and the left-out text only if the shrunk part was as well', () => {
+  const parts = { system: 1000, tools: 4000, shrunk: 5000, earlier: 10000, recent: 20000, toolCount: 9 };
+  const full = cached => tokensOf({ usage: { input: 40000, cached, output: 10 }, before: 100000, after: 40000, parts }).full;
+  assert.deepEqual(full(38000), { input: 100000, cached: 98000, written: 0, output: 10 });
+  assert.equal(full(10000).cached, 70000, 'much is new, but all up to there was known');
+  assert.equal(full(5000).cached, 35000, 'only tools and instructions were known');
+  assert.equal(full(0).cached, 0, 'the cache was gone, so in full it would have been as well');
+});
+
+test('sizes are converted to the count of the provider, for the left-out text too', () => {
+  const event = { usage: { input: 1200, cached: 1000, output: 10 }, before: 5000, after: 1000, start: 2000, window: 9000, parts: { system: 100, tools: 200, shrunk: 300, earlier: 0, recent: 400, toolCount: 7 } };
+  assert.deepEqual(asCounted(event), { ...event, rate: 1.2, before: 6000, after: 1200, start: 2400, parts: { system: 120, tools: 240, shrunk: 360, earlier: 0, recent: 480, toolCount: 7 } });
+  assert.deepEqual(tokensOf(event).full, { input: 6000, cached: 5800, written: 0, output: 10 });
+  const refused = { before: 5000, after: 1000 };
+  assert.equal(asCounted(refused), refused, 'without a count the estimate stays');
 });
 
 test('right after a shrink, the chat in full would still have come from the cache', () => {
@@ -52,7 +69,7 @@ test('what own hardware and plans save is worth the public price of the same mod
     const found = priceRequest({ ...request, model });
     assert.equal(found?.as, 'alibaba/qwen4-35b-a3b', model);
     near(found.worth, (200 * fresh + 800 * read + 50 * reply) / 1e6);
-    near(found.worthFull, (600 * fresh + 2400 * read + 50 * reply) / 1e6);
+    near(found.worthFull, (200 * fresh + 2800 * read + 50 * reply) / 1e6);
   }
   assert.equal(priceRequest({ ...request, model: 'my-own-model' }), null, 'no guessing');
   assert.equal(priceRequest({ ...request, model: 'Qwen4-35-A3B', baseUrl: 'https://reseller.example/v1' }), null, 'a price that is paid needs the exact name');
@@ -186,10 +203,11 @@ test('the first request after a shrink is held against the cache from before it,
   ask(1, 1040, 420, 950, 80); // the same shrunk part again
   ask(1, 3000, 500, 0, 90); // another chat
   ask(20, 1060, 300, 0, 95); // shrunk again, but by now the provider had forgotten the chat anyway
+  const known = 1000 / 1020; // all of the request before
   const check = (view, events) => {
-    assert.deepEqual(events.toReversed().map(event => event.hadCache), [undefined, 0.9, undefined, undefined, undefined]);
-    near(view.totals.full, 5 * 3 - 0.9);
-    near(view.lifetime.full, 5 * 3 - 0.9);
+    assert.deepEqual(events.toReversed().map(event => event.hadCache), [undefined, known, undefined, undefined, undefined]);
+    near(view.totals.full, 5 * 3 - known);
+    near(view.lifetime.full, 5 * 3 - known);
   };
   check(metrics.overview('24h'), metrics.activity());
   metrics.flush();
@@ -207,6 +225,83 @@ test('the first request after a shrink is held against the cache from before it,
     check(later.overview('24h'), later.activity());
     assert.equal(later.overview('24h').recounted, saved.since, 'all of it was still in the event log');
   }
+});
+
+test('a request that cost more because its chat had just been shrunk is judged with those that follow', () => {
+  let time = Date.UTC(2026, 11, 24, 12, 1);
+  const metrics = createMetrics({ now: () => time, price: (_provider, event) => priceRequest({ ...event, baseUrl: OPENAI }) });
+  const ask = (before, after, cached, more = {}) => {
+    time += 10000;
+    metrics.request({ provider: 'openai', model: 'gpt-6-luna', status: 200, ms: 5, before, after, compacted: after < before, usage: { input: after, cached, output: 100 }, ...more });
+    return metrics.activity()[0];
+  };
+  const afresh = () => metrics.activity().filter(event => event.afresh).map(event => [event.before, event.afresh]);
+  ask(158000, 158000, 150000);
+  assert.equal(ask(160000, 60000, 7000).afresh.paidBack, null);
+  const worse = priceRequest({ baseUrl: OPENAI, model: 'gpt-6-luna', usage: { input: 60000, cached: 7000, output: 100 }, before: 160000, after: 60000, hadCache: 158000 / 160000 });
+  const each = 100000 * short[1] / 1e6;
+  const needed = Math.ceil((worse.paid - worse.full) / each);
+  assert.ok(needed > 2, `${needed}`);
+  for (let next = 1; next <= needed; next += 1) {
+    const { cost, afresh: none } = ask(160000 + next * 1000, 60000 + next * 1000, 59000 + next * 1000);
+    near(cost.full - cost.paid, each);
+    assert.equal(none, undefined, 'only the first says so');
+    ask(90000, 90000, 80000); // another chat
+    ask(160000 + next * 1000, 60000 + next * 1000, 0, { status: 429, usage: null });
+    const [[, { requests, saved, paidBack, over }]] = afresh();
+    assert.deepEqual([requests, paidBack, over], [next, next < needed ? null : needed, false]);
+    near(saved, next * each);
+  }
+  // Shrunk again: what the first shrink brought is final, and the second one has yet to pay off.
+  ask(161000 + needed * 1000, 50000, 7000);
+  assert.deepEqual(afresh().map(([before, { requests, paidBack, over }]) => [before, requests, paidBack, over]), [[161000 + needed * 1000, 0, null, false], [160000, needed, needed, true]]);
+});
+
+test('a model that keeps no cache reads every request afresh, so a shrink never costs more there', () => {
+  let time = Date.UTC(2026, 11, 24, 12, 1);
+  const metrics = createMetrics({ now: () => time, price: (_provider, event) => priceRequest({ ...event, baseUrl: OPENAI }) });
+  for (const [before, after] of [[158000, 158000], [160000, 60000]]) { time += 10000; metrics.request({ provider: 'openai', model: 'gpt-6-luna', status: 200, ms: 5, before, after, compacted: after < before, usage: { input: after, cached: 0, output: 100 } }); }
+  const [{ hadCache, afresh, cost }] = metrics.activity();
+  assert.deepEqual([hadCache, afresh], [undefined, undefined]);
+  assert.ok(cost.full > 2 * cost.paid);
+});
+
+test('the history is shown in the count of the providers, and that of older versions is converted', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sd-count-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'metrics.json');
+  let time = Date.UTC(2026, 11, 24, 12, 10);
+  const open = () => createMetrics({ path, logger: { warn() {} }, now: () => time, price: (_provider, event) => priceRequest({ ...event, baseUrl: OPENAI }) });
+  const metrics = open();
+  const ask = (before, after, usage, more) => metrics.request({ provider: 'openai', model: 'gpt-6-luna', status: 200, ms: 5000, before, after, compacted: after < before, start: 100000, usage, ...more });
+  ask(110000, 110000, { input: 132000, cached: 0, output: 10 }, { shrinking: true });
+  time += 20000;
+  metrics.compaction({ provider: 'openai', method: 'compress', archived: 60000, ms: 26000 });
+  ask(112000, 50000, { input: 60000, cached: 6000, output: 10 });
+  ask(112000, 50000, null, { status: 429 });
+  const check = view => {
+    const { totals, lifetime } = view.overview('24h');
+    for (const { before, after, saved } of [totals, lifetime]) assert.deepEqual([before, after, saved], [132000 + 134400, 132000 + 60000, 74400], 'the refused one saved nothing');
+    const [refused, shrunk, , inFull] = view.activity();
+    assert.deepEqual([refused.before, refused.after], [112000, 50000], 'an estimate is all there is');
+    assert.deepEqual([shrunk.before, shrunk.after, shrunk.start, shrunk.shrinking], [134400, 60000, 120000, undefined]);
+    assert.deepEqual([inFull.before, inFull.after, inFull.shrinking], [132000, 132000, true]);
+    near(totals.full, view.activity().reduce((sum, { cost }) => sum + (cost?.full ?? 0), 0));
+    assert.equal(view.events()[0].before, 110000, 'the log keeps the estimates');
+  };
+  check(metrics);
+  metrics.flush();
+
+  // Version 2.1 added up its own estimates, and did not note down that a chat was being shrunk.
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  saved.counting = 3;
+  for (const counts of [saved.totals, ...Object.values(saved.buckets)]) Object.assign(counts, { before: 222000, after: 160000, full: 7 });
+  for (const event of saved.events) delete event.shrinking;
+  writeFileSync(path, JSON.stringify(saved));
+  const later = open();
+  later.priceHistory();
+  check(later);
+  assert.equal(Object.values(JSON.parse(readFileSync(path, 'utf8')).buckets)[0].models['gpt-6-luna'].requests, 2, 'each request is in the tokens by model once');
 });
 
 const openRouter = { data: [

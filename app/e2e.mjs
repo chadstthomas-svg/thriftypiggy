@@ -1,5 +1,6 @@
 // Presses the real app's buttons and compares what it shows with the data.
 //   npm run test:app
+import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { startApp } from './harness.mjs';
 
@@ -19,18 +20,24 @@ const money=v=>v.priced?[v.moneySaved,v.full]:v.valued?[v.worthSaved,v.worthFull
 const share=v=>{const [saved,full]=money(v)??[v.percentSaved,1];return Math.round(saved/full*100)+'%'};
 const [best]=Object.values(api.providers).sort((a,b)=>(money(b)?.[0]??0)-(money(a)?.[0]??0)||b.saved-a.saved);
 const board=await main.js(`[...document.querySelectorAll('section[aria-label="Savings leaderboard"] :is(p,li)')].map(e=>e.innerText.replace(/\\s+/g,' ').trim()).join('|')`);
-log('the leaderboard shows the average, and the best saver first, in dollars and tokens',board.startsWith(`${share(api.totals)}|saved on average`)&&new RegExp(`\\|1 [^|]* tokens, at list price \\$[\\d.,]+ ${share(best)} saved\\|`).test(board)&&/ tokens, no public price \d+% saved/.test(board),board);
+log('the leaderboard shows the average, and the best saver first, in dollars and tokens',board.startsWith(`${share(api.totals)}|saved on average`)&&new RegExp(`\\|1 [^|]* tokens, at list price \\$[\\d.,]+ ${share(best)} saved\\|`).test(board)&&/ tokens, no public price \d+% saved/.test(board)&&!board.includes('¢'),board);
 const shot=async(w,f)=>writeFileSync(`${S}/${f}`,await w.pic());
 await shot(main,'native-main.png');
 await main.js(`location.hash='#/activity'`);
-const [green]=await until(()=>main.js(`(()=>{[...document.querySelectorAll('tbody tr')].find(r=>/% saved/.test(r.innerText))?.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerType:'mouse'}));const tip=document.querySelector('[role=tooltip]');return /% less than without shrinking/.test(tip?.innerText)&&/cb-up/.test(tip.querySelector('p').className)})()`),5000);
-log('a request that was cheaper than the chat in full is shown in green',green===true);await shot(main,'native-activity.png');
+// The colour of the figure on a request's card, found by what its row and its card say.
+const colour=async(row,says)=>{const [found]=await until(()=>main.js(`(()=>{[...document.querySelectorAll('tbody tr')].find(r=>${row}.test(r.innerText))?.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerType:'mouse'}));return [...document.querySelectorAll('[role=tooltip]')].find(t=>${says}.test(t.innerText))?.querySelector('p').className})()`),5000);return found?/cb-(up|down)/.exec(found)?.[1]??'none':'no card'};
+const [cheaper,once,early,running]=[await colour(/\b52K \d+% saved/,/% less than without shrinking/),await colour(/\b50K \d+% saved/,/First after a shrink, so it costs more once/),await colour(/\b101K\b/,/Not shrunk yet, to save you money/),await colour(/\b104K\b/,/Sent in full while it was being shrunk/)];
+log('a request that was cheaper than the chat in full is shown in green',cheaper==='up',cheaper);await shot(main,'native-activity.png');
+log('the first one after a shrink, one sent while that was running, and one from before it paid, are not shown as a loss',once==='none'&&early==='none'&&running==='none',`${once}, ${early}, ${running}`);
 await main.js(`location.hash='#/settings'`);await sleep(1500);
 await click(main,'Dark');await sleep(1200);
 log('tray panel closed itself',!(await tray.visible()));log('theme reaches the tray panel',(await tray.js(`document.querySelector('.cb').dataset.theme`))==='dark');await shot(main,'native-settings.png');
 log('native settings shown',/Start with Windows/.test(await text(main)));
 const auto=()=>main.js(`document.querySelector('[aria-label="Start with Windows"]').getAttribute('aria-checked')`);
-const a0=await auto();await click(main,'Start with Windows');const [on]=await until(async()=>await auto()!==a0,5000);await click(main,'Start with Windows');const [back]=await until(async()=>await auto()===a0,5000);log('start with Windows switches on and back',Boolean(on&&back),`from ${a0}`);
+// What starts when the owner of this PC signs in is their choice. The switch in this test must not reach it.
+const signIn=()=>spawnSync('reg',['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'],{encoding:'utf8'}).stdout.split(/\r?\n/).filter(line=>/ThriftyPiggy/i.test(line)).join().trim()||'nothing';
+const a0=await auto(),s0=signIn();await click(main,'Start with Windows');const [on]=await until(async()=>await auto()!==a0,5000);const s1=signIn();await click(main,'Start with Windows');const [back]=await until(async()=>await auto()===a0,5000);log('start with Windows switches on and back',Boolean(on&&back),`from ${a0}`);
+const s2=signIn();log('what really starts with Windows on this PC stays as it was',s1===s0&&s2===s0,[s0,s1,s2].join(' -> '));
 let p=(await health()).pid;await click(main,'Restart');let [h,ms]=await until(async()=>{const x=await health();return x.pid!==p&&x});log('restart button replaces the gateway',!!h,`${ms}ms`);
 const shrinks=async()=>(await (await fetch(G+'/api/settings')).json()).settings.compactionEnabled;
 await click(tray,'Shrink long chats');const [off]=await until(async()=>await shrinks()===false,5000);log('tray switch turns compaction off',!!off);

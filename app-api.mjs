@@ -8,7 +8,7 @@ import { checkUp } from './checkup.mjs';
 import { replaceFile } from './files.mjs';
 import { addProviderToConfig, defaultConfigPath, listProviders, readConfig, updateProviderInConfig, writeConfig } from './provider-config.mjs';
 import { createLimits } from './limits.mjs';
-import { billing } from './pricing.mjs';
+import { asCounted, billing } from './pricing.mjs';
 import { isGatewayUrl, isGlm, readRoutes, restoreProviders, routeProviders, writeRoutes } from './routing.mjs';
 import { compress } from './scaledown.mjs';
 import { ReadError } from './reader.mjs';
@@ -99,7 +99,9 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
     const recent = {};
     for (const event of metrics.events().toReversed()) if (['request', 'toolcall'].includes(event.kind)) {
       const seen = recent[event.provider] ??= [];
-      if (event.parts && seen.length < 20) seen.push({ at: event.at, after: event.after, parts: event.parts, start: event.start, room: event.room });
+      if (!event.parts || seen.length >= 20) continue;
+      const { at, after, parts, start, window, rate } = asCounted(event);
+      seen.push({ at, after, parts, start, window, rate });
     }
     const biggest = id => recent[id]?.reduce((big, event) => (!big || event.after > big.after ? event : big), null) ?? null;
     return listProviders(data).map(provider => {

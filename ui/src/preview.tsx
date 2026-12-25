@@ -4,12 +4,12 @@
 // Fills follows Kokonut UI's AI Context Meter (21st.dev/@kokonutd/components/kokonut-ai-context-meter, MIT).
 import { forwardRef, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type FocusEvent, type HTMLAttributes, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ArrowDown, ArrowUp, TriangleAlert, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Hourglass, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import { EXPO } from "./corbel";
 import { Logo, Providers } from "./App";
 import { slotTitle } from "./charts";
-import { compact, isProblem, moneyIn, moneyOf, num, pct, seconds, usd, type ActivityEvent, type Billing, type Overview, type Parts, type Slot, type Totals, type Trend } from "./api";
+import { compact, inOneUnit, moneyIn, moneyOf, num, pct, savedIn, seconds, usd, type ActivityEvent, type Billing, type Overview, type Parts, type Slot, type Totals, type Trend } from "./api";
 
 /* ── the card ───────────────────────────────────────────────────────────── */
 const CLOSE_DELAY = 140;
@@ -100,8 +100,8 @@ export function HoverCard({ children, content, side = "bottom", align = "start",
 /** One bar per hour or day. `base` stacks a second, quieter part under it. */
 interface Point { label: string; value: number | null; base?: number; text?: string }
 type Rows = [label: string, value: ReactNode][];
-/** Colours the headline, and says beside it what the colour means. */
-interface Verdict { good: boolean; icon: LucideIcon; text: string; why?: string }
+/** Colours the headline, and says beside it what the colour means. `good` is null for what is neither, just how it works. */
+interface Verdict { good: boolean | null; icon: LucideIcon; text: string; why?: string }
 
 function Preview({ title, icon, headline, period, verdict, points = [], color = "var(--sd-saved)", format, rows, note, legend }: {
   title: string; icon?: ReactNode; headline: string; period: string; verdict?: Verdict | null; points?: Point[]; color?: string; format: (n: number) => string; rows: Rows; note?: ReactNode; legend?: ReactNode;
@@ -109,14 +109,14 @@ function Preview({ title, icon, headline, period, verdict, points = [], color = 
   const [hot, setHot] = useState<number | null>(null);
   const max = Math.max(...points.map((p) => (p.value ?? 0) + (p.base ?? 0)), 0);
   const point = hot === null ? null : points[hot];
-  const tone = verdict ? (verdict.good ? "text-[var(--cb-up)]" : "text-[var(--cb-down)]") : "";
+  const tone = !verdict || verdict.good === null ? "" : verdict.good ? "text-[var(--cb-up)]" : "text-[var(--cb-down)]";
   return (
     <div className="grid gap-3">
       <header className="grid gap-0.5">
         <h3 className="cb-muted flex items-center gap-2 text-[12.5px] font-semibold">{icon}{title}</h3>
         <p className={`text-[26px] font-semibold leading-[1.15] tracking-[-0.025em] ${tone}`} style={{ fontVariantNumeric: "proportional-nums" }}>{point ? point.text ?? (point.value === null ? "—" : format(point.value)) : headline}</p>
         <p className="cb-faint text-xs">{point ? point.label : period}</p>
-        {verdict && <p className={`mt-1 flex items-start gap-1 text-xs font-semibold ${tone}`}><verdict.icon size={14} className="mt-px flex-none" aria-hidden="true" />{verdict.text}</p>}
+        {verdict && <p className={`mt-1 flex items-start gap-1 text-xs font-semibold ${tone || "cb-muted"}`}><verdict.icon size={14} className="mt-px flex-none" aria-hidden="true" />{verdict.text}</p>}
       </header>
       {max > 0 && points.length > 1 && (
         <div aria-hidden="true">
@@ -164,8 +164,9 @@ export function SavedPreview({ data, names }: { data: Overview; names: Record<st
 
 export function RequestsPreview({ data }: { data: Overview }) {
   const { totals: t } = data;
+  const average = t.paid / t.priced;
   return <Preview title="Requests" headline={num(t.requests)} period={PERIOD[data.range]} points={over(data, (s) => s.requests)} color="var(--cb-primary)" format={(n) => `${num(n)}`}
-    rows={[["Succeeded", t.requests ? pct((t.requests - t.errors) / t.requests) : "—"], ["Average time", t.requests ? seconds(t.ms / t.requests) : "—"], ["Tokens in replies", compact(t.output)], ...(t.priced ? [["Average cost", usd(t.paid / t.priced)] as [string, string]] : [])]} />;
+    rows={[["Succeeded", t.requests ? pct((t.requests - t.errors) / t.requests) : "—"], ["Average time", t.requests ? seconds(t.ms / t.requests) : "—"], ["Tokens in replies", compact(t.output)], ...(t.priced ? [["Average cost", inOneUnit(average)(average)] as [string, string]] : [])]} />;
 }
 
 export function CachePreview({ data, names }: { data: Overview; names: Record<string, string> }) {
@@ -196,7 +197,7 @@ const PARTS: [key: Exclude<keyof Parts, "toolCount">, label: string, color: stri
   ["system", "System prompt", "var(--sd-p1)"], ["tools", "Tools", "var(--sd-p2)"], ["shrunk", "Shrunk history", "var(--sd-p3)"], ["earlier", "Earlier messages", "var(--sd-p4)"], ["recent", "Recent messages", "var(--sd-p5)"],
 ];
 /** What a request consisted of: one bar up to the point where the chat shrinks, and the figures below it. */
-function Fills({ title, parts, start, room }: { title: string; parts: Parts; start?: number; room?: number }) {
+function Fills({ title, parts, start, window: most, rate = 1 }: { title: string; parts: Parts; start?: number; window?: number; rate?: number }) {
   const [hot, setHot] = useState<string | null>(null);
   const shown = PARTS.filter(([key]) => parts[key] > 0);
   const total = shown.reduce((sum, [key]) => sum + parts[key], 0);
@@ -219,7 +220,7 @@ function Fills({ title, parts, start, room }: { title: string; parts: Parts; sta
           </div>
         ))}
       </dl>
-      {start !== undefined && <p className="cb-faint text-xs">The line marks where this chat shrinks, at about {compact(start)}.{room ? ` Counted the same way, the model takes about ${compact(room)}.` : ""}</p>}
+      {start !== undefined && <p className="cb-faint text-xs">The line marks where this chat shrinks{Math.abs(rate - 1) < 0.02 ? `, at about ${compact(start)}` : `: ${compact(start / rate)} in the settings, about ${compact(start)} as this model counts`}.{most ? ` The model takes up to ${compact(most)}.` : ""}</p>}
     </section>
   );
 }
@@ -236,42 +237,56 @@ export function ProviderPreview({ id, name, usage: u, unit, billing, period }: {
   const why = WHY_FREE[billing];
   // Usually one model, sometimes a few with different prices.
   const like = [...new Set((list.find((p) => p.id === id)?.worth ?? []).flatMap((one) => (one.like ? [one.like.name] : [])))];
-  return <Beside fills={big && <Fills title="Its largest recent request" parts={big.parts} start={big.start} room={big.room} />}><Preview title={name} icon={<Logo id={id} size={20} />} headline={money ? usd(money.now) : `${compact(u.after)} tokens`} period={`${!money ? "Sent" : money.listed ? "Worth at list price" : "Estimated cost"}, ${period.toLowerCase()}`} points={points} legend={LEGEND} format={compact}
+  return <Beside fills={big && <Fills title="Its largest recent request" {...big} />}><Preview title={name} icon={<Logo id={id} size={20} />} headline={money ? usd(money.now) : `${compact(u.after)} tokens`} period={`${!money ? "Sent" : money.listed ? "Worth at list price" : "Estimated cost"}, ${period.toLowerCase()}`} points={points} legend={LEGEND} format={compact}
     rows={[...(money ? [["Without shrinking", usd(money.full)], ["Saved", `${usd(money.saved)}, ${compact(u.saved)} tokens`]] as [string, string][] : []), ["Cache hits", u.cacheRate === null ? "—" : pct(u.cacheRate)], ["Average time", u.requests ? seconds(u.ms / u.requests) : "—"], ["Tokens in replies", compact(u.output)], ["Did not succeed", `${num(u.errors)} of ${num(u.requests)}`]]}
     note={money?.listed ? `${why}, so you did not pay this. It is what the tokens cost at the public price of ${like.length ? AND.format(like) : "the same model"}.${u.valued < u.metered ? ` Based on ${num(u.valued)} of ${num(u.metered)} requests.` : ""}` : money ? `${BASIS}.` : why ? `${why}, so there is no price per token.` : "No list price is known for these models."} /></Beside>;
 }
 const WHY_FREE: Record<Billing, string> = { own: "Runs on your own hardware", plan: "Covered by a plan", list: "" };
 
+const following = (n: number) => (n === 1 ? "the next request" : `the next ${num(n)} requests`);
+
 /** Whether shrinking paid off for one request. Nothing is said about a chat that is still too short to shrink. */
 function verdictOn(e: ActivityEvent): Verdict | null {
-  if (isProblem(e)) return null;
+  if (e.error || (e.status ?? 0) >= 400) return null;
   const { now, full } = moneyIn(e.cost) ?? { now: e.after ?? 0, full: e.before ?? 0 };
-  const change = full ? now / full - 1 : 0;
-  if (change <= -0.005) return { good: true, icon: ArrowDown, text: `${pct(-change)} less than without shrinking` };
-  if (change >= 0.005) return { good: false, icon: ArrowUp, text: change < 1 ? `${pct(change)} more than without shrinking` : `${(now / full).toFixed(1)} times the cost without shrinking`, why: "After a shrink the provider's cache starts over once. The requests that follow cost less." };
-  if (!e.compacted && e.start && (e.after ?? 0) > e.start) return { good: false, icon: TriangleAlert, text: "Sent in full, past the point where it shrinks" };
-  return null;
+  if (e.afresh) {
+    // That is part of every shrink, so it is judged together with the requests it was for.
+    const { requests, saved, paidBack, over } = e.afresh;
+    const amount = inOneUnit(now, full);
+    const once = `After a shrink the provider reads the chat afresh once. That cost ${amount(now - full)} more here`;
+    if (paidBack) return { good: true, icon: Check, text: `First after a shrink, paid back by ${following(paidBack)}`, why: `${once}, and ${following(requests)} cost ${amount(saved)} less.` };
+    if (over) return { good: false, icon: ArrowUp, text: "This shrink cost more than it saved", why: `${once}, and ${requests ? `the ${requests === 1 ? "one request" : `${num(requests)} requests`} before the next shrink cost only ${amount(saved)} less` : "the chat was shrunk again right after"}.` };
+    return { good: null, icon: RefreshCw, text: "First after a shrink, so it costs more once", why: `${once}${requests ? `, and ${following(requests)} made up for ${amount(saved)} of it` : ". The ones that follow cost less"}.` };
+  }
+  const less = full ? 1 - now / full : 0;
+  if (less >= 0.005) return { good: true, icon: ArrowDown, text: `${pct(less)} less than without shrinking` };
+  if (e.compacted || !e.start || (e.after ?? 0) <= e.start) return null;
+  if (e.early) return { good: null, icon: Hourglass, text: "Not shrunk yet, to save you money", why: "After a shrink the model reads the chat afresh once. This chat is too new to earn that back." };
+  if (e.shrinking) return { good: null, icon: Hourglass, text: "Sent in full while it was being shrunk", why: "Shrinking runs in the background, so the chat does not wait for it." };
+  return { good: false, icon: TriangleAlert, text: "Sent in full, past the point where it shrinks" };
 }
 
 export function ActivityPreview({ event: e, name }: { event: ActivityEvent; name: string }) {
   const { list } = useContext(Providers);
-  const [before, after] = [e.before ?? 0, e.after ?? 0];
+  const [after, saved] = [e.after ?? 0, savedIn(e)];
   const billing = list.find((p) => p.id === e.provider)?.billing ?? "list";
   const rows: Rows = [];
   if (e.usage) rows.push(["Input the provider counted", num(e.usage.input)], ["From cache", num(e.usage.cached)], ["Reply", num(e.usage.output)]);
   const money = moneyIn(e.cost);
-  if (money) rows.push(["Without shrinking", usd(money.full)]);
+  const amount = inOneUnit(money?.now ?? 0, money?.full ?? 0);
+  if (money) rows.push(["Without shrinking", amount(money.full)]);
   if (e.waited) rows.push(["Waited to be shrunk first", seconds(e.waited)]);
   const verdict = verdictOn(e);
+  const basis = money ? `${money.listed ? `${WHY_FREE[billing]}, so you did not pay this. ` : ""}Estimate at ${e.cost!.source}'s prices.` : WHY_FREE[billing] && `${WHY_FREE[billing]}, so there is no price per token.`;
   return (
-    <Beside fills={e.parts && <Fills title="What fills this request" parts={e.parts} start={e.start} room={e.room} />}>
+    <Beside fills={e.parts && <Fills title="What fills this request" parts={e.parts} start={e.start} window={e.window} rate={e.rate} />}>
       <div className="grid content-start gap-3">
-      <Preview title={`${name} · ${e.model ?? ""}`} icon={<Logo id={e.provider} size={20} />} headline={money ? usd(money.now) : `${compact(after)} tokens`} period={!money ? "Sent with this request" : money.listed ? "What this request is worth at list price" : "Estimated cost of this request"} verdict={verdict} format={num} rows={rows}
-        note={money ? `${verdict?.why ? `${verdict.why} ` : ""}${money.listed ? `${WHY_FREE[billing]}, so you did not pay this. ` : ""}Estimate at ${e.cost!.source}'s prices.` : WHY_FREE[billing] ? `${WHY_FREE[billing]}, so there is no price per token.` : undefined} />
-      {before > after && (
+      <Preview title={`${name} · ${e.model ?? ""}`} icon={<Logo id={e.provider} size={20} />} headline={money ? amount(money.now) : `${compact(after)} tokens`} period={!money ? "Sent with this request" : money.listed ? "What this request is worth at list price" : "Estimated cost of this request"} verdict={verdict} format={num} rows={rows}
+        note={[verdict?.why, basis].filter(Boolean).join(" ")} />
+      {saved > 0 && (
         <div className="grid gap-1">
-          <div className="flex h-2.5 gap-[2px]" aria-hidden="true"><i className="rounded-l-[2px] rounded-r-[4px]" style={{ width: `${(after / before) * 100}%`, background: "var(--sd-sent)" }} /><i className="flex-1 rounded-r-[4px]" style={{ background: "var(--sd-saved)" }} /></div>
-          <p className="cb-faint flex justify-between text-xs"><span>About {compact(after)} sent</span><span>{compact(before - after)} saved</span></p>
+          <div className="flex h-2.5 gap-[2px]" aria-hidden="true"><i className="rounded-l-[2px] rounded-r-[4px]" style={{ width: `${(after / (after + saved)) * 100}%`, background: "var(--sd-sent)" }} /><i className="flex-1 rounded-r-[4px]" style={{ background: "var(--sd-saved)" }} /></div>
+          <p className="cb-faint flex justify-between text-xs"><span>{compact(after)} sent</span><span>About {compact(saved)} saved</span></p>
         </div>
       )}
       </div>

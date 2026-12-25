@@ -28,7 +28,7 @@ export interface Overview {
   recounted: number;
   totals: Totals; previous: Totals; lifetime: Totals; providers: Record<string, Totals & { billing: Billing; trend: Trend[] }>;
 }
-/** What filled a request, in estimated tokens. */
+/** What filled a request. */
 export interface Parts { system: number; tools: number; shrunk: number; earlier: number; recent: number; toolCount: number }
 /** Where a provider's chats start to shrink, and why there. `window` is the model's limit in its own tokens, `room` in estimated ones. */
 export interface ShrinkPlan { start: number; automatic: number; why: "default" | "window" | "speed" | "chosen"; window: number | null; speed: number | null; keep: number; room: number | null }
@@ -38,7 +38,17 @@ export interface ActivityEvent {
   /** What the app needed it for, if it says so. ZCode does. */
   purpose?: "chat" | "helper" | "memory" | "page" | "title";
   usage?: { input: number; cached: number; output: number }; cost?: Price | null; error?: string; reason?: string; method?: string; archived?: number;
-  parts?: Parts; start?: number; room?: number; waited?: number;
+  parts?: Parts; start?: number; waited?: number;
+  /** The most the model takes. */
+  window?: number;
+  /** How many tokens the provider counted for each one the gateway had estimated. The sizes given here are converted already. */
+  rate?: number;
+  /** Its chat was being shrunk at that moment. */
+  shrinking?: boolean;
+  /** Past the point where chats shrink, but a shrink would have cost more than it could save yet. */
+  early?: boolean;
+  /** Only where the first request after a shrink cost more than the chat in full: what those that followed saved, in dollars. */
+  afresh?: { requests: number; saved: number; paidBack: number | null; over: boolean };
   /** Pictures and files that went out as text, because the model cannot take them. */
   read?: number;
 }
@@ -46,7 +56,7 @@ export interface Provider {
   id: string; name: string; apiType: string | null; models: string[]; baseUrl: string | null; viaGateway: boolean; hasKey: boolean; compaction: boolean;
   billing: Billing; usage: (Totals & { trend: Trend[] }) | null; last: { at: number; model?: string; status?: number; error?: string; reason?: string } | null; logo: { key: string; dark: boolean } | null;
   /** `shrink` is for the model used last, `starts` for each of them. */
-  shrink: ShrinkPlan; starts: (ShrinkPlan & { model: string })[]; biggest: { at: number; after: number; parts: Parts; start?: number; room?: number } | null;
+  shrink: ShrinkPlan; starts: (ShrinkPlan & { model: string })[]; biggest: { at: number; after: number; parts: Parts; start?: number; window?: number; rate?: number } | null;
   /** For plans and own hardware: the public model each model's tokens are valued like. */
   worth: { model: string; picked: boolean; like: PublicModel | null }[];
 }
@@ -198,11 +208,14 @@ export const compact = (n: number) => {
   const [size, unit] = a >= 999.5e6 ? [1e9, "B"] : a >= 999.5e3 ? [1e6, "M"] : [1e3, "K"];
   return `${(n / size).toFixed(a / size < 10 ? 1 : 0).replace(/\.0$/, "")}${unit}`;
 };
-export const usd = (n: number): string => {
-  if (n < 0) return `-${usd(-n)}`;
-  if (n > 0 && n < 0.0001) return "under 0.01¢";
-  if (n > 0 && n < 0.0995) return `${Number((n * 100).toPrecision(2))}¢`;
-  return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: n >= 1000 ? 0 : 2 });
+/** Money over a period, always in dollars, so that amounts can be compared at a glance. */
+export const usd = (n: number) => (n > 0 && n < 0.005 ? "under $0.01" : n.toLocaleString("en-US", { style: "currency", currency: "USD", signDisplay: "negative", maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 }));
+/** The price of a million tokens. Some are a fraction of a cent. */
+export const price = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+/** What single requests cost. Amounts shown together are all in cents, or all in dollars once one of them is a dollar. */
+export const inOneUnit = (...amounts: number[]) => {
+  const dollars = Math.max(...amounts) >= 0.995;
+  return (n: number) => (dollars ? usd(n) : n > 0 && n < 0.0001 ? "under 0.01¢" : `${Number((n * 100).toPrecision(2))}¢`);
 };
 export const pct = (n: number) => `${Math.round(n * 100)}%`;
 export const seconds = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
@@ -213,4 +226,6 @@ export const ago = (at: number) => {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 };
+/** The tokens shrinking took off a request. One that was refused or stopped saved nothing. */
+export const savedIn = (e: ActivityEvent) => (e.error || (e.status ?? 0) >= 400 ? 0 : (e.before ?? 0) - (e.after ?? 0));
 export const isProblem = (e: ActivityEvent) => e.kind === "compaction_failed" || (e.error !== undefined && e.error !== "cancelled") || (e.status ?? 0) >= 400;

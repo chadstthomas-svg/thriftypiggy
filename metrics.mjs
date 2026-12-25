@@ -1,11 +1,12 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { replaceFileSync } from './files.mjs';
-import { tokensOf } from './pricing.mjs';
+import { asCounted, tokensOf } from './pricing.mjs';
 
 // Local usage history for the dashboard: hourly counters per provider plus a short event
 // log. It holds counts, model names, timings
 // and the providers' own error messages (shortened), never prompts, replies or keys.
+// The log keeps sizes as the gateway estimates them. Everything shown is in the provider's own count, once there is one.
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -15,8 +16,9 @@ const MAX_EVENTS = 500;
 const CACHE_LIFE = 10 * 60000;
 const FIELDS = ['requests', 'errors', 'compacted', 'before', 'after', 'input', 'cached', 'output', 'metered', 'compactions', 'failures', 'toolcalls', 'ms', 'priced', 'paid', 'full', 'reply', 'cacheCut', 'valued', 'worth', 'worthFull'];
 const COSTS = ['priced', 'paid', 'full', 'reply', 'cacheCut'];
-// Raised whenever costs are worked out differently than before.
-const COUNTING = 3;
+// Raised whenever sizes or costs are worked out differently than before.
+const COUNTING = 4;
+const RECOUNTED = [...COSTS, 'before', 'after'];
 export const RANGES = { '24h': { count: 24, unit: 'hour' }, '7d': { count: 7, unit: 'day' }, '30d': { count: 30, unit: 'day' } };
 
 const empty = () => Object.fromEntries(FIELDS.map(field => [field, 0]));
@@ -30,16 +32,32 @@ function describe(totals) {
   return { ...totals, saved, moneySaved: totals.full - totals.paid, worthSaved: totals.worthFull - totals.worth, percentSaved: totals.before ? saved / totals.before : 0, cacheRate: totals.input ? totals.cached / totals.input : null };
 }
 
-/**
- * A shrunk part that is new to a chat makes the provider's cache start over. In full the chat would still have been in there,
- * as much as the request before was, and that is the share given here. The log knows no chats, but the same model with about
- * the same length a moment ago will be the same one.
- */
-function cacheBefore({ at, provider, model, usage, compacted, before, parts }, earlier) {
-  if (!usage || !compacted) return 0;
-  const last = earlier.findLast(old => old.usage && old.provider === provider && old.model === model && at - old.at < CACHE_LIFE && Math.abs(old.before - before) < before * 0.1);
-  return last && last.parts?.shrunk !== parts?.shrunk ? last.usage.cached / last.usage.input : 0;
+/** What a request adds to the sizes of its hour. A refused one spent nothing, so it cannot have saved anything either. */
+function sizesOf(event) {
+  const { before = 0, after = 0 } = event.error || event.status >= 400 ? {} : asCounted(event);
+  return { before, after };
 }
+
+const begun = ({ at, ms = 0 }) => at - ms;
+const sameModel = (one, other) => one.provider === other.provider && one.model === other.model && one.purpose === other.purpose;
+/** From one shrink of a chat to the next, all its requests leave out the same text. */
+const sameShrink = (one, other) => Math.abs((one.before - one.after) - (other.before - other.after)) < 100;
+/** The request before this one in its chat. The log knows no chats, but one of about the same length a moment ago will be the same one. */
+const lastOf = (event, earlier) => earlier.findLast(old => old.usage && sameModel(old, event) && begun(event) - old.at < CACHE_LIFE && Math.abs(old.before - event.before) < event.before * 0.1);
+
+/**
+ * A shrunk part that is new to a chat makes the provider's cache start over. In full, everything the request before had would
+ * still have been in there. This gives its share of the chat, or 0 where that is not the case.
+ */
+function cacheBefore(event, earlier) {
+  if (!event.usage || !event.compacted) return 0;
+  const last = lastOf(event, earlier);
+  const keepsCache = () => earlier.some(old => old.usage?.cached && sameModel(old, event));
+  return last && !sameShrink(last, event) && keepsCache() ? Math.min(1, last.before / event.before) : 0;
+}
+
+/** What a request cost less than the chat in full would have, in dollars. */
+const savedBy = cost => (!cost ? 0 : 'worth' in cost ? cost.worthFull - cost.worth : cost.full - cost.paid);
 
 const TOKENS = ['input', 'cached', 'written', 'output'];
 /** Keeps an hour's tokens by model as well, so that they can be valued at any price later on. */
@@ -117,27 +135,32 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
 
   /**
    * Puts the history of older versions right, as far as the event log goes back: they had no costs at first, then counted too
-   * much as saved because the chat in full would have stayed in the provider's cache, and had other prices for some models.
-   * Hours that are no longer in the log as a whole stay as they are. modelsOf(provider) names the models it ever served.
+   * much as saved because the chat in full would have stayed in the provider's cache, had other prices for some models, and
+   * mixed the gateway's estimates with the provider's count. Hours that are no longer in the log as a whole stay as they are.
+   * modelsOf(provider) names the models it ever served.
    */
   function priceHistory(modelsOf = () => []) {
     if (!price || handedOver || state.counting === COUNTING) return;
     const hourOf = at => Math.floor(at / HOUR);
     const first = state.events.length < MAX_EVENTS ? 0 : hourOf(state.events[0].at) + 1;
     for (const [key, bucket] of Object.entries(state.buckets)) {
-      if (unsplit.has(key)) bucket.models = {};
-      if (Number(key.slice(0, key.indexOf('|'))) < first) continue;
-      for (const field of COSTS) { state.totals[field] -= bucket[field] ?? 0; bucket[field] = 0; }
+      const logged = Number(key.slice(0, key.indexOf('|'))) >= first;
+      if (logged || unsplit.has(key)) bucket.models = {};
+      if (logged) for (const field of RECOUNTED) { state.totals[field] -= bucket[field] ?? 0; bucket[field] = 0; }
     }
     state.events.forEach((event, index) => {
       const key = `${hourOf(event.at)}|${event.provider}`;
       const bucket = state.buckets[key];
       if (!bucket) return;
       const hadCache = cacheBefore(event, state.events.slice(0, index));
-      if (hadCache) event.hadCache = hadCache;
-      if (unsplit.has(key) && event.usage?.input && event.model) addTokens(bucket, event.model, 1, tokensOf(event));
-      if (hourOf(event.at) < first) return;
-      const counts = cost(event.provider, event);
+      if (hadCache) event.hadCache = hadCache; else delete event.hadCache;
+      // They did not note down either that a chat went out in full because it was still being shrunk.
+      const during = other => other.kind === 'compaction' && other.provider === event.provider && begun(event) > begun(other) - 2000 && begun(event) < other.at;
+      if (event.start && !event.compacted && event.after > event.start && state.events.some(during)) event.shrinking = true;
+      const logged = hourOf(event.at) >= first;
+      if ((logged || unsplit.has(key)) && event.usage?.input && event.model) addTokens(bucket, event.model, 1, tokensOf(event));
+      if (!logged) return;
+      const counts = { ...sizesOf(event), ...cost(event.provider, event) };
       addInto(bucket, counts);
       addInto(state.totals, counts);
     });
@@ -150,11 +173,10 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
       const requests = bucket.metered - logged.reduce((total, one) => total + one.requests, 0);
       if (models.length !== 1 || requests <= 0 || rest('input') <= 0) continue;
       const usage = { input: rest('input'), cached: Math.max(0, rest('cached')), output: Math.max(0, rest('output')) };
-      const saved = bucket.before - bucket.after - logged.reduce((total, { sent, full }) => total + full.input - sent.input, 0);
-      addTokens(bucket, models[0], requests, tokensOf({ usage, before: Math.max(0, saved), after: 0 }));
+      addTokens(bucket, models[0], requests, tokensOf({ usage, before: bucket.before, after: bucket.after }));
     }
     // Money saved was counted too high before this time.
-    state.recounted ??= state.events.length < MAX_EVENTS ? state.since : first * HOUR;
+    state.recounted = state.events.length < MAX_EVENTS ? state.since : first * HOUR;
     state.counting = COUNTING;
     flush();
   }
@@ -241,6 +263,28 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     return { ...Object.fromEntries(COSTS.map(field => [field, 0])), ...(priced > total.valued ? { valued: priced, worth: paid, worthFull: full } : total) };
   }
 
+  /**
+   * What came of a shrink whose first request cost more than the chat in full: how many requests followed with the same text left
+   * out, what they saved, after how many of them the first was paid back, and whether the chat has been shrunk again since.
+   */
+  function followUp(index, costs) {
+    const first = state.events[index];
+    const found = { requests: 0, saved: 0, paidBack: null, over: false };
+    for (let next = index + 1; next < state.events.length && !found.over; next += 1) {
+      const event = state.events[next];
+      if (!event.usage || !sameModel(event, first)) continue;
+      if (sameShrink(event, first)) {
+        found.requests += 1;
+        found.saved += savedBy(costs[next]);
+        if (found.saved + savedBy(costs[index]) >= 0) found.paidBack ??= found.requests;
+      } else if (event.hadCache) {
+        const last = lastOf(event, state.events.slice(0, next));
+        found.over = Boolean(last) && sameShrink(last, first);
+      }
+    }
+    return found;
+  }
+
   function sum(from, to, visit) {
     const total = empty();
     for (const [key, bucket] of Object.entries(state.buckets)) {
@@ -260,16 +304,18 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     priceHistory,
     handOver() { absorb(); flush(); handedOver = true; },
 
-    /** `purpose` is what the app needed the request for, if it says so. */
-    request({ provider, model, purpose = null, status, ms, before = 0, after = before, compacted = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, room = 0, waited = 0, read = 0 }) {
+    /**
+     * `purpose` is what the app needed the request for, if it says so, `shrinking` that its chat was just being shrunk, and `early`
+     * that a shrink would have cost more than it could save yet.
+     * `before`, `after`, `parts` and `start` are the gateway's estimates, `usage` and `window` the model's own count.
+     */
+    request({ provider, model, purpose = null, status, ms, before = 0, after = before, compacted = false, shrinking = false, early = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, window = 0, waited = 0, read = 0 }) {
       const failed = Boolean(error) || status >= 400;
-      // A refused request spent nothing, so it cannot have saved anything either.
-      const sent = failed ? { before: 0, after: 0, compacted: 0 } : { before, after, compacted: compacted ? 1 : 0 };
       add(provider, {
-        requests: 1, errors: failed ? 1 : 0, ...sent, ms, toolcalls: toolcall ? 1 : 0,
+        requests: 1, errors: failed ? 1 : 0, ...sizesOf({ status, error, usage, before, after }), compacted: compacted && !failed ? 1 : 0, ms, toolcalls: toolcall ? 1 : 0,
         ...(usage ? { input: usage.input, cached: usage.cached, output: usage.output, metered: 1 } : {})
-      }, { kind: toolcall ? 'toolcall' : 'request', model, ...(purpose ? { purpose } : {}), status, ms, before, after, compacted, ...(usage ? { usage } : {}), ...(error ? { error } : {}), ...(failed && reason ? { reason } : {}),
-        ...(parts ? { parts } : {}), ...(start ? { start } : {}), ...(room ? { room } : {}), ...(waited ? { waited } : {}), ...(read ? { read } : {}) });
+      }, { kind: toolcall ? 'toolcall' : 'request', model, ...(purpose ? { purpose } : {}), status, ms, before, after, compacted, ...(shrinking ? { shrinking } : {}), ...(early ? { early } : {}), ...(usage ? { usage } : {}), ...(error ? { error } : {}), ...(failed && reason ? { reason } : {}),
+        ...(parts ? { parts } : {}), ...(start ? { start } : {}), ...(window ? { window } : {}), ...(waited ? { waited } : {}), ...(read ? { read } : {}) });
     },
     compaction({ provider, method, archived, ms }) {
       add(provider, { compactions: 1 }, { kind: 'compaction', method, archived, ms });
@@ -278,10 +324,15 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
       add(provider, { failures: 1 }, { kind: 'compaction_failed', error });
     },
 
-    /** Oldest first, without prices. */
+    /** The log itself: oldest first, in estimated sizes and without prices. */
     events: () => { absorb(); return state.events; },
 
-    activity(limit = 200) { absorb(); return state.events.slice(-limit).reverse().map(event => ({ ...event, cost: (event.usage && price?.(event.provider, event)) || null })); },
+    /** Newest first, with prices. A request that cost more because its chat had just been shrunk also says what came of that. */
+    activity(limit = 200) {
+      absorb();
+      const costs = state.events.map(event => (event.usage && price?.(event.provider, event)) || null);
+      return state.events.map((event, index) => ({ ...asCounted(event), cost: costs[index], ...(event.hadCache && savedBy(costs[index]) < 0 ? { afresh: followUp(index, costs) } : {}) })).slice(-limit).reverse();
+    },
 
     overview(range = '7d') {
       absorb();

@@ -261,6 +261,7 @@ test('after a refusal, a chat too big for the model is shrunk before it is sent'
   assertPaired(...formats[1][4](sent));
   const event = f.gateway.metrics.events().at(-2);
   assert.ok(event.kind === 'request' || f.gateway.metrics.events().at(-1).waited > 0);
+  assert.equal(f.gateway.metrics.events().at(-1).window, 4000, 'the limit in the model\'s own count');
   assert.equal((await f.post('/r/minimax/v1/messages', { ...zcodeAnthropic(12) })).status, 400, 'another provider is not affected');
 });
 
@@ -342,6 +343,7 @@ test('each request records what filled it, in numbers only', async () => {
   assert.equal(first.parts.toolCount, 1);
   assert.ok(first.parts.tools > 0 && first.parts.system > 0 && first.parts.earlier > 0 && first.parts.recent >= 600 && first.parts.shrunk === 0);
   assert.ok(second.parts.shrunk > 0 && second.parts.earlier < first.parts.earlier);
+  assert.deepEqual([first.shrinking, second.shrinking], [true, undefined], 'the first went out in full because the chat was still being shrunk');
   for (const event of [first, second]) {
     const { toolCount, ...sizes } = event.parts;
     const sum = Object.values(sizes).reduce((a, b) => a + b, 0);

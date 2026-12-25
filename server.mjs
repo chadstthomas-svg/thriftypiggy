@@ -289,6 +289,11 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
   let limits = null; // It starts from the history, which already asks who has a plan.
   const subscribed = provider => Boolean(limits?.subscribed(provider));
   const billingOf = provider => billing(upstreamOf(provider), subscribed(provider));
+  /** What a model charges for text it knows and for new text, or null where nothing is paid per token. `long` is in the gateway's own tokens. */
+  function priceOf(provider, model, { window, room }) {
+    const tiers = billingOf(provider) === 'list' ? prices.find(upstreamOf(provider), model)?.tiers : null;
+    return tiers ? { read: tiers[0][1], write: tiers[0][2], long: tiers[1] ? tiers[1][4] / (room ? window / room : 1.2) : null } : null;
+  }
   const pricedLike = (provider, model) => ({ baseUrl: upstreamOf(provider), model, plan: subscribed(provider), as: config.priceAs[`${provider}|${model}`] ?? null, prices });
   const metrics = createMetrics({ path: metricsPath, logger, free: provider => billingOf(provider) !== 'list',
     price: (provider, event) => priceRequest({ ...event, ...pricedLike(provider, event.model) }),
@@ -464,6 +469,8 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         let marks = path.endsWith('/responses') && (target.hostname === 'api.openai.com' || upstream === config.openaiBaseUrl) && limits.takesMarks(provider, model);
         const prepare = async () => {
           const plan = limits.plan(provider, model);
+          // A start point set by hand is taken at its word.
+          if (plan.why !== 'chosen') plan.price = priceOf(provider, model, plan);
           void limits.look(provider, model, new URL(target.href.replace(/(chat\/completions|responses|messages)(\?.*)?$/, 'models')), req.headers);
           try {
             if (shrinks) compaction = await compactor.apply(body, format, provider, plan, new Promise(resolve => { res.once('close', resolve); }));
@@ -472,12 +479,12 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
             logger.warn(`[gateway] compaction error, sending full history: ${error.message}`);
           }
           const before = compaction.before ?? estimateTokens(body);
-          tokens = { ...(tokens.read ? { read: tokens.read } : {}), before, after: compaction.after ?? before, compacted: compaction.compacted };
+          tokens = { ...(tokens.read ? { read: tokens.read } : {}), before, after: compaction.after ?? before, compacted: compaction.compacted, shrinking: compaction.shrinking, early: compaction.early };
           try {
             tokens.parts = whatFills(compaction.body ?? body, format, plan.keep);
           } catch { /* an unusual body; only the preview goes without */ }
           if (compaction.start) tokens.start = compaction.start;
-          if (plan.room) tokens.room = plan.room;
+          if (plan.window) tokens.window = plan.window;
           if (compaction.waited) tokens.waited = compaction.waited;
           const whole = normalizeParams(compaction.body ?? body, path, upstream);
           const outgoing = marks && compaction.compacted ? markShrunk(whole) : whole;
@@ -543,7 +550,7 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         metrics.request({ provider, model, purpose, status, ms: Date.now() - started, ...tokens, usage, reason });
         limits.learn({ provider, model, status, ms: Date.now() - started - (tokens.waited ?? 0), after: tokens.after, usage, reason });
       }
-      const size = compaction.before ? ` tokens~${compaction.before}${compaction.compacted ? `->${compaction.after}` : ''}${compaction.waited ? ` waited_ms=${compaction.waited}` : ''}` : '';
+      const size = compaction.before ? ` tokens~${compaction.before}${compaction.compacted ? `->${compaction.after}` : ''}${compaction.waited ? ` waited_ms=${compaction.waited}` : ''}${compaction.early ? ' shrinks_later' : ''}` : '';
       logger.info(`[gateway] ${provider} ${path} model=${model}${purpose && purpose !== 'chat' ? ` for=${purpose}` : ''} status=${status}${size}${waiting?.opened ? ' kept_waiting' : ''} elapsed_ms=${Date.now() - started}`);
     } catch (error) {
       if (format) {

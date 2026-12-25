@@ -1,6 +1,7 @@
 import { lift } from './attachments.mjs';
 import { ARCHIVE_HEADER, NON_TEXT, NOTICE } from './shim.mjs';
 import { createHash } from 'node:crypto';
+import { paysOff } from './payback.mjs';
 import { findShrunk, noteDown, NOTES, ownWords, piecesOf } from './recognise.mjs';
 import { compress, summarize } from './scaledown.mjs';
 
@@ -449,6 +450,7 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     }
     const tooBig = after > plan.most;
     let building;
+    let early = false;
 
     if (after > start || tooBig) {
       const lead = current?.lead ?? leadEnd(views);
@@ -472,7 +474,11 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
         tryKeeping(plan.keep);
       }
       const blocked = views.slice(from, cut).some(view => view.barrier);
-      if (gain >= archive && !blocked && !running.has(conversation) && !(cooldown.get(conversation) > Date.now())) {
+      if (gain >= archive && !tooBig && !running.has(conversation)) {
+        const asked = views.filter((view, index) => view.kind === 'assistant' && views[index - 1]?.kind !== 'assistant').length;
+        early = !paysOff({ price: plan.price, asked, known: after - gain - total(sizes.slice(cut)), gone: gain, tail: total(sizes.slice(cut)) });
+      }
+      if (gain >= archive && !blocked && !early && !running.has(conversation) && !(cooldown.get(conversation) > Date.now())) {
         const started = Date.now();
         running.set(conversation, build(items, format, hashes, current, lead, cut, overhead + total(sizes.slice(0, lead)) + total(sizes.slice(cut)), start, { provider, model: typeof body.model === 'string' ? body.model : '', chat: current?.info?.chat ?? hashes[lead] })
           .then(method => {
@@ -494,7 +500,7 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     // Tools that were loaded on demand in the shrunk part would vanish with it, so they are now always there.
     const loaded = new Set(current && Array.isArray(body.tools) ? format.loadedTools?.(items.slice(current.lead, current.cut)) : []);
     if (loaded.size) short.tools = body.tools.map(({ defer_loading: later, ...tool }) => (later && !loaded.has(tool.name) ? { ...tool, defer_loading: later } : tool));
-    return { body: short, compacted: Boolean(current), before, after, start: Math.round(start), wait: tooBig ? building : undefined };
+    return { body: short, compacted: Boolean(current), shrinking: Boolean(building), early, before, after, start: Math.round(start), wait: tooBig ? building : undefined };
   }
 
   /** The newest version of every shrunk chat, by a short id. Those saved by older versions know less about themselves. */

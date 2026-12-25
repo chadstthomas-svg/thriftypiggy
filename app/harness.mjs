@@ -19,7 +19,10 @@ const P=[['openai','gpt-6-luna',.5],['minimax','MiniMax-M3',.25],['new-provider-
 while(!fresh&&t<end-6e4){const h=new Date(t).getHours();const busy=h>8&&h<23?1:.06;if(r()<busy*.5){let q=r(),p=P.find(z=>(q-=z[2])<0)??P[0];const before=Math.round(8000+r()**3*420000);const c=before>150000;const bad=r()<.03;
  m.request({provider:p[0],model:p[1],status:bad?429:200,ms:900+r()*40000,before,after:c?Math.round(before*(.3+r()*.25)):before,compacted:c,usage:bad?null:{input:before*.5|0,cached:before*.5*(.7+r()*.28)|0,output:900}});
  if(c&&r()<.12)m.compaction({provider:p[0],method:'compress',archived:before*.7|0,ms:38000});if(r()<.004)m.compactionFailed({provider:p[0],error:'ScaleDown request failed (502).'})}
- t+=(6+r()*22)*6e4} t=end; if(!fresh)m.flush();
+ t+=(6+r()*22)*6e4}
+// At last one chat as it gets shrunk: in full while that would not pay yet, and while it runs, then the first shrunk request, which costs more once, and the next.
+const chat=(before,after,cached,more)=>{t+=2e4;m.request({provider:'openai',model:'gpt-6-luna',status:200,ms:4000,before,after,compacted:after<before,start:100000,usage:{input:after,cached,output:300},...more})};
+if(!fresh){t=end-3e5;chat(98000,98000,96000);chat(101000,101000,98000,{early:true});chat(104000,104000,101000,{shrinking:true});m.compaction({provider:'openai',method:'compress',archived:60000,ms:15000});chat(106000,50000,8000);chat(108000,52000,50000);m.flush()}
 const mk=(id,n,type,url,models)=>({providerId:id,providerName:n,config:{access:{type:'api-key',apiKey:'demo-key'},api:{type,baseUrl:url},personalModelIds:models}});
 const R=[mk('new-provider','Workstation','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider`,['Qwen4-35-A3B']),mk('minimax','MiniMax','anthropic-messages',`http://127.0.0.1:${port}/r/minimax`,['MiniMax-M3']),mk('new-provider-2','Qwen','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider-2`,['qwen4-max','qwen4-plus']),mk('new-provider-3','Homelab','openai-chat-completions','http://127.0.0.1:9/v1',['big-model']),mk('openai','OpenAI','openai-responses',`http://127.0.0.1:${port}/r/openai`,['gpt-6-luna','gpt-6-sol'])];
 if(fresh)for(const rule of R)if(rule.config.api.baseUrl?.includes(`:${port}/`))rule.config.api.baseUrl='http://127.0.0.1:9/v1';

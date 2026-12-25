@@ -10,7 +10,7 @@ import { SavingsCard } from "./savings";
 import { Welcome } from "./welcome";
 import { BACK, Count, EXPO, Field, Gauge, Land, MiniRing, PillTabs, RiseTitle, Row, Segmented, SetCard, Switch } from "./corbel";
 import { ActivityPreview, CachePreview, HoverCard, ProviderPreview, RequestsPreview, SavedPreview, ShrunkPreview, SpendPreview } from "./preview";
-import { ago, api, compact, isNative, isProblem, moneyOf, num, pct, seconds, tellApp, usd, useLive, useLook, useNative, type ActivityEvent, type AppNotice, type GatewayInfo, type GatewaySettings, type OtherRoute, type Overview, type Palette, type Provider, type PublicModel, type Range, type TestResult, type ThemeChoice, type Totals } from "./api";
+import { ago, api, compact, isNative, isProblem, moneyOf, num, pct, price, savedIn, seconds, tellApp, usd, useLive, useLook, useNative, type ActivityEvent, type AppNotice, type GatewayInfo, type GatewaySettings, type OtherRoute, type Overview, type Palette, type Provider, type PublicModel, type Range, type TestResult, type ThemeChoice, type Totals } from "./api";
 
 type View = "overview" | "activity" | "apps" | "providers" | "documents" | "settings";
 const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
@@ -119,7 +119,7 @@ function OverviewView({ range, setRange, data, names, go }: { range: Range; setR
 
 /* ── Activity ───────────────────────────────────────────────────────────── */
 export const eventText = (e: ActivityEvent) => {
-  if (e.kind === "compaction") return `Shrunk ${compact(e.archived ?? 0)} tokens of older history`;
+  if (e.kind === "compaction") return `Shrunk about ${compact(e.archived ?? 0)} tokens of older history`;
   if (e.kind === "compaction_failed") return "Could not shrink a chat, so it was sent in full";
   if (e.kind === "toolcall") return "Tool call answered by ScaleDown";
   if (e.error === "cancelled") return "Stopped before it finished";
@@ -137,7 +137,7 @@ function ActivityView({ names, others, toast }: { names: Record<string, string>;
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(60);
   const events = data?.events ?? [];
-  const is = { all: () => true, saved: (e: ActivityEvent) => (e.before ?? 0) > (e.after ?? 0) || e.kind === "compaction", problems: isProblem, chats: () => false };
+  const is = { all: () => true, saved: (e: ActivityEvent) => savedIn(e) > 0 || e.kind === "compaction", problems: isProblem, chats: () => false };
   const text = query.trim().toLowerCase();
   const shown = events.filter((e) => is[tab](e) && (!text || `${names[e.provider] ?? ""} ${e.provider} ${e.model ?? ""} ${purposeOf(e)}`.toLowerCase().includes(text)));
   return (
@@ -153,14 +153,14 @@ function ActivityView({ names, others, toast }: { names: Record<string, string>;
           <tbody>
             {shown.slice(0, limit).map((e, index) => {
               const bad = isProblem(e);
-              const saved = (e.before ?? 0) - (e.after ?? 0);
+              const saved = savedIn(e);
               const row = (
                 <tr key={e.id} className="cb-row border-t border-[var(--cb-line)] focus-visible:outline-offset-[-2px]" tabIndex={index ? -1 : 0}
                   onKeyDown={(event) => { const next = event.key === "ArrowDown" ? event.currentTarget.nextElementSibling : event.key === "ArrowUp" ? event.currentTarget.previousElementSibling : null; if (next) { event.preventDefault(); (next as HTMLElement).focus(); } }}>
                   <td className="cb-muted whitespace-nowrap px-3 py-2.5 pl-5" title={new Date(e.at).toLocaleString()}>{ago(e.at)}</td>
                   <td className="px-3"><span className="flex items-center gap-2.5"><Logo id={e.provider} /><span className="min-w-0"><b className="block font-semibold">{names[e.provider] ?? e.provider}</b><span className="cb-faint text-xs">{e.model}{others.length > 0 && !others.some((o) => o.id === e.provider) && `${e.model ? ", " : ""}in ZCode`}</span></span></span></td>
                   <td className="px-3"><span className="inline-flex items-center gap-2">{bad ? <CircleAlert size={15} className="flex-none text-[var(--cb-down)]" aria-label="Problem" /> : e.error === "cancelled" ? <CircleAlert size={15} className="flex-none text-[var(--cb-warn)]" aria-hidden="true" /> : <Check size={15} className="flex-none text-[var(--cb-up)]" aria-hidden="true" />}<span>{eventText(e)}{purposeOf(e) && <span className="cb-faint block text-xs">{purposeOf(e)}</span>}{e.reason && <span className="cb-faint block max-w-[420px] text-xs">{e.reason}</span>}</span></span></td>
-                  <td className="whitespace-nowrap px-3 text-right">{e.after ? <>{compact(e.after)}{saved > 0 && <span className="cb-delta ml-2" style={{ paddingLeft: 7 }}>{pct(saved / e.before!)} saved</span>}</> : "—"}</td>
+                  <td className="whitespace-nowrap px-3 text-right">{e.after ? <>{compact(e.after)}{saved > 0 && " "}{saved > 0 && <span className="cb-delta ml-1" style={{ paddingLeft: 7 }}>{pct(saved / e.before!)} saved</span>}</> : "—"}</td>
                   <td className="px-3 text-right">{e.usage ? pct(e.usage.cached / e.usage.input) : "—"}</td>
                   <td className="cb-muted whitespace-nowrap px-3 pr-5 text-right">{e.ms === undefined ? "—" : seconds(e.ms)}</td>
                 </tr>
@@ -306,13 +306,13 @@ function ListPrice({ p, busy, onSet }: { p: Provider; busy: boolean; onSet: (mod
   };
   return (
     <div className="grid gap-2">
-      <Row title={one.like ? `Valued like ${one.like.name}` : `No public price for ${one.model}`} desc={one.like ? `${usd(one.like.input)} per million input tokens and ${usd(one.like.reply)} for replies. You pay nothing per token` : "Pick a similar model to see savings in dollars too"}><button type="button" className="cb-btn cb-btn-sm" aria-expanded={open} onClick={show}>{open ? "Done" : one.like ? "Change" : "Pick"}<span className="sr-only"> the model {p.name} is valued like</span></button></Row>
+      <Row title={one.like ? `Valued like ${one.like.name}` : `No public price for ${one.model}`} desc={one.like ? `${price(one.like.input)} per million input tokens and ${price(one.like.reply)} for replies. You pay nothing per token` : "Pick a similar model to see savings in dollars too"}><button type="button" className="cb-btn cb-btn-sm" aria-expanded={open} onClick={show}>{open ? "Done" : one.like ? "Change" : "Pick"}<span className="sr-only"> the model {p.name} is valued like</span></button></Row>
       {open && p.worth.length > 1 && <select aria-label={`Model of ${p.name} to value`} className="cb-input" style={{ height: 34, fontSize: 12.5 }} value={one.model} onChange={(e) => { setText(""); setModel(e.target.value); }}>
         {p.worth.map((item) => <option key={item.model} value={item.model}>{item.model} · {item.like?.name ?? "no public price"}</option>)}
       </select>}
       {open && <div className="flex items-center gap-2">
         <input className="cb-input min-w-0 flex-1" style={{ height: 34, fontSize: 12.5 }} list={list} aria-label={`Value ${one.model} like`} placeholder="Search a public model" value={text} disabled={busy} onChange={(e) => type(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") pick(); }} />
-        <datalist id={list}>{models.map((item) => <option key={item.id} value={item.name}>{`${usd(item.input)} in, ${usd(item.reply)} out`}</option>)}</datalist>
+        <datalist id={list}>{models.map((item) => <option key={item.id} value={item.name}>{`${price(item.input)} in, ${price(item.reply)} out`}</option>)}</datalist>
         <button type="button" className="cb-btn cb-btn-sm" disabled={busy || !one.picked} onClick={() => void onSet(one.model, null)}>Automatic</button>
       </div>}
       {open && hint && <p role="status" className="cb-faint text-xs">{hint}</p>}

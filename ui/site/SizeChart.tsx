@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type PointerEvent } from "react";
-import { compact, num, usd } from "../src/api";
+import { compact, inOneUnit, num } from "../src/api";
 import { Segmented, useSize } from "../src/corbel";
 
 export interface Step { full: number; sent: number; shrunk: boolean; costFull: number; cost: number }
@@ -21,6 +21,7 @@ export function SizeChart({ steps, dearer }: { steps: Step[]; dearer: { above: n
   const y = (value: number) => TOP + (HEIGHT - TOP - BOTTOM) * (1 - value / max);
   const line = (key: "full" | "sent") => steps.map((step, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(step[key]).toFixed(1)}`).join("");
   const active = hot === null ? null : steps[hot]!;
+  const amount = inOneUnit(active?.costFull ?? 0, active?.cost ?? 0);
   const point = (e: PointerEvent) => {
     const at = e.clientX - e.currentTarget.getBoundingClientRect().left;
     setHot(Math.max(0, Math.min(steps.length - 1, Math.round(((at - LEFT) / (w - LEFT - right)) * (steps.length - 1)))));
@@ -67,7 +68,7 @@ export function SizeChart({ steps, dearer }: { steps: Step[]; dearer: { above: n
           {active && hot !== null && (
             <div className="cb-tip pointer-events-none absolute z-[3] min-w-[184px] rounded-xl px-3 py-2.5 text-xs" style={{ left: x(hot), top: 0, transform: hot < steps.length / 2 ? "translateX(14px)" : "translateX(calc(-100% - 14px))" }}>
               <p className="mb-1.5 font-semibold">Request {hot + 1}{active.shrunk ? ", just shrunk" : ""}</p>
-              <dl className="m-0 grid gap-1">{([["Without", `${num(active.full)} · ${usd(active.costFull)}`], ["With", `${num(active.sent)} · ${usd(active.cost)}`]] as const).map(([k, v]) => <div key={k} className="flex justify-between gap-5"><dt className="opacity-75">{k}</dt><dd className="m-0 font-semibold">{v}</dd></div>)}</dl>
+              <dl className="m-0 grid gap-1">{([["Without", `${num(active.full)} · ${amount(active.costFull)}`], ["With", `${num(active.sent)} · ${amount(active.cost)}`]] as const).map(([k, v]) => <div key={k} className="flex justify-between gap-5"><dt className="opacity-75">{k}</dt><dd className="m-0 font-semibold">{v}</dd></div>)}</dl>
             </div>
           )}
         </div>

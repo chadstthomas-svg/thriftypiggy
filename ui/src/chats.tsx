@@ -42,7 +42,7 @@ export function ShrunkChats({ names, toast }: { names: Record<string, string>; t
             <li key={item.id}><button type="button" aria-pressed={item.id === chosen} onClick={() => setChosen(item.id)} className={`grid w-full gap-1 rounded-[16px] px-3.5 py-3 text-left transition-colors ${item.id === chosen ? "bg-[var(--cb-well)]" : "hover:bg-[var(--cb-well)]"}`}>
               <span className="flex min-w-0 items-center gap-2 text-[13px]">{item.provider && <Logo id={item.provider} size={20} />}<b className="truncate font-semibold">{item.provider ? names[item.provider] ?? item.provider : "Earlier chat"}</b><span className="cb-faint ml-auto whitespace-nowrap text-xs">{item.at ? ago(item.at) : ""}</span></span>
               <span className="cb-muted line-clamp-2 break-words text-[12.5px]">{item.first}</span>
-              <span className="cb-faint text-xs">{item.was ? `${compact(item.was)} tokens became ${compact(item.now)}` : `About ${compact(item.now)} tokens`}</span>
+              <span className="cb-faint text-xs">About {item.was ? `${compact(item.was)} tokens became ${compact(item.now)}` : `${compact(item.now)} tokens`}</span>
             </button></li>
           ))}
         </ul>
