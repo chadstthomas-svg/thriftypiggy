@@ -3,6 +3,8 @@
 //   node tools/media/make.mjs image       only the image
 //   node tools/media/make.mjs film        image and film, with the app pictures of the last run
 //   node tools/media/make.mjs film 3 14   single moments of the film as pictures, to look at while changing it
+// The player in README.md shows an upload, because GitHub plays no film from the project itself. After a change:
+// gh issue comment 1 --attach ui/site/public/thriftypiggy.mp4, then put the new address into README.md.
 // Everything shown is made up: the app runs on the data of its own tests.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -73,8 +75,8 @@ try {
       const encoded = encoder.run(`encode(${JSON.stringify({ width: 1920, height: 1080, fps: FPS, count, bitrate: 3_500_000 })})`);
       let next = 0;
       await Promise.all([encoded, ...pages.map(async page => { while (next < count) { const i = next++; await page.run(`draw(${i / FPS})`); const picture = await page.picture({ format: 'jpeg', quality: 95 }); const waits = wanted.get(i); waits ? waits(picture) : frames[i] = picture; } })]);
-      writeFileSync(join(site, 'thriftypiggy.mp4'), made.film); writeFileSync(join(root, 'assets', 'film-preview.webp'), made.preview);
-      console.log(`film: ui/site/public/thriftypiggy.mp4, ${(made.film.length / 1e6).toFixed(1)} MB; assets/film-preview.webp, ${(made.preview.length / 1e6).toFixed(1)} MB`);
+      writeFileSync(join(site, 'thriftypiggy.mp4'), made.film);
+      console.log(`film: ui/site/public/thriftypiggy.mp4, ${(made.film.length / 1e6).toFixed(1)} MB`);
       await pages[0].run('draw(16.9)'); writeFileSync(join(site, 'poster.jpg'), await pages[0].picture({ format: 'jpeg', quality: 86 }));
     }
   }
