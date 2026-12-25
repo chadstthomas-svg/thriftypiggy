@@ -33,7 +33,9 @@ const auto=()=>main.js(`document.querySelector('[aria-label="Start with Windows"
 const a0=await auto();await click(main,'Start with Windows');const [on]=await until(async()=>await auto()!==a0,5000);await click(main,'Start with Windows');const [back]=await until(async()=>await auto()===a0,5000);log('start with Windows switches on and back',Boolean(on&&back),`from ${a0}`);
 let p=(await health()).pid;await click(main,'Restart');let [h,ms]=await until(async()=>{const x=await health();return x.pid!==p&&x});log('restart button replaces the gateway',!!h,`${ms}ms`);
 const shrinks=async()=>(await (await fetch(G+'/api/settings')).json()).settings.compactionEnabled;
-await click(tray,'Shrink long chats');const [off]=await until(async()=>await shrinks()===false,5000);log('tray switch turns compaction off',!!off);await click(tray,'Shrink long chats');const [onAgain]=await until(async()=>await shrinks()===true,5000);log('and on again',!!onAgain);
+await click(tray,'Shrink long chats');const [off]=await until(async()=>await shrinks()===false,5000);log('tray switch turns compaction off',!!off);
+// Pressed again once it shows that it is off, as a person would.
+await until(()=>tray.js(`document.querySelector('[role=switch][aria-label="Shrink long chats"]').ariaChecked==='false'`),5000);await click(tray,'Shrink long chats');const [onAgain]=await until(async()=>await shrinks()===true,5000);log('and on again',!!onAgain);
 await click(main,'System');await sleep(500);
 await click(tray,'Quit').catch(()=>{}); // it may close before it can answer
 const [gone]=await until(async()=>{try{await fetch(D+'/main/visible',{signal:AbortSignal.timeout(1000)});return false}catch{return true}});await sleep(500);log('quit closes the app, gateway stays',gone&&!!(await health()).pid);

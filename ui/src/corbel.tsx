@@ -315,14 +315,16 @@ export function Gauge({ score, label }: { score: number; label: string }) {
   );
 }
 
-export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+/** While the last change is still being saved, `busy` says so and nothing happens. It is not disabled, or it would lose the focus. */
+export function Switch({ on, onChange, label, busy = false }: { on: boolean; onChange: (v: boolean) => void; label: string; busy?: boolean }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
-      onClick={() => onChange(!on)}
+      aria-disabled={busy || undefined}
+      onClick={() => { if (!busy) onChange(!on); }}
       className={`relative inline-flex h-7 w-12 flex-none items-center rounded-full p-[3px] transition-colors duration-300 ${on ? "bg-[var(--cb-pill)]" : "bg-[var(--cb-line-2)]"}`}
     >
       <motion.span

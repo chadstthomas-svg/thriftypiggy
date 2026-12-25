@@ -74,7 +74,7 @@ function AppCard({ app, i, documents, reload, go, toast }: { app: ConnectedApp; 
       {route && <Row title="Shrink long chats" desc={!route.on ? `${app.name} talks to its provider directly` : app.id === "zcode" ? `${on.length} ${on.length === 1 ? "provider goes" : "providers go"} through this PC first` : `Goes through this PC first, then to ${places.join(", ")}`}>
         <span className="flex items-center gap-2.5">
           {app.id === "zcode" && route.on && <button type="button" className="cb-btn cb-btn-sm" onClick={() => go("providers")}>Choose</button>}
-          <Switch label={`Shrink long chats in ${app.name}`} on={route.on} onChange={(next) => { if (busy) return; if (next) start(); else { setQuestion(null); void disconnect(); } }} />
+          <Switch label={`Shrink long chats in ${app.name}`} on={route.on} busy={busy} onChange={(next) => { if (next) start(); else { setQuestion(null); void disconnect(); } }} />
         </span>
       </Row>}
       <SignInQuestion app={app} actions={actions} />
@@ -84,7 +84,7 @@ function AppCard({ app, i, documents, reload, go, toast }: { app: ConnectedApp; 
       {tool && <Row title="Document tool" desc={tool.added && !tool.current ? "Points to another copy of this app" : tool.problem ?? "Reads PDFs, Office files and scans on this PC and hands over the parts that matter"}>
         <span className="flex items-center gap-2.5">
           {tool.added && !tool.current && <button type="button" className="cb-btn cb-btn-ink cb-btn-sm" disabled={busy || !documents} onClick={() => void setTool(true)}>Repair</button>}
-          <Switch label={`Document tool in ${app.name}`} on={tool.added} onChange={(next) => { if (!busy) void setTool(next); }} />
+          <Switch label={`Document tool in ${app.name}`} on={tool.added} busy={busy} onChange={(next) => void setTool(next)} />
         </span>
       </Row>}
     </Land>
