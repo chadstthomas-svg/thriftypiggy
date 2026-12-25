@@ -40,7 +40,9 @@ const a0=await auto(),s0=signIn();await click(main,'Start with Windows');const [
 const s2=signIn();log('what really starts with Windows on this PC stays as it was',s1===s0&&s2===s0,[s0,s1,s2].join(' -> '));
 let p=(await health()).pid;await click(main,'Restart');let [h,ms]=await until(async()=>{const x=await health();return x.pid!==p&&x});log('restart button replaces the gateway',!!h,`${ms}ms`);
 const shrinks=async()=>(await (await fetch(G+'/api/settings')).json()).settings.compactionEnabled;
-await click(tray,'Shrink long chats');const [off]=await until(async()=>await shrinks()===false,5000);log('tray switch turns compaction off',!!off);await click(tray,'Shrink long chats');const [onAgain]=await until(async()=>await shrinks()===true,5000);log('and on again',!!onAgain);
+await click(tray,'Shrink long chats');const [off]=await until(async()=>await shrinks()===false,5000);log('tray switch turns compaction off',!!off);
+// Pressed again once it shows that it is off, as a person would.
+await until(()=>tray.js(`document.querySelector('[role=switch][aria-label="Shrink long chats"]').ariaChecked==='false'`),5000);await click(tray,'Shrink long chats');const [onAgain]=await until(async()=>await shrinks()===true,5000);log('and on again',!!onAgain);
 await click(main,'System');await sleep(500);
 await click(tray,'Quit').catch(()=>{}); // it may close before it can answer
 const [gone]=await until(async()=>{try{await fetch(D+'/main/visible',{signal:AbortSignal.timeout(1000)});return false}catch{return true}});await sleep(500);log('quit closes the app, gateway stays',gone&&!!(await health()).pid);
