@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Activity as ActivityIcon, AppWindow, Check, CircleAlert, FileText, FolderOpen, Info, LayoutGrid, Moon, Pencil, Plug, Plus, RotateCw, Search, Settings as SettingsIcon, Sun, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { Activity as ActivityIcon, AppWindow, Check, CircleAlert, FileText, FolderOpen, Info, LayoutGrid, Moon, Pencil, Plug, Plus, RotateCw, Search, Settings as SettingsIcon, Shuffle, Sun, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { TokenChart, UsageHeat } from "./charts";
 import { AppsView } from "./apps";
+import { AutoView } from "./auto";
 import { ShrunkChats } from "./chats";
 import { CheckCard } from "./checkup";
 import { DocumentsView } from "./documents";
@@ -12,12 +13,13 @@ import { BACK, Count, EXPO, Field, Gauge, Land, MiniRing, PillTabs, RiseTitle, R
 import { ActivityPreview, CachePreview, HoverCard, ProviderPreview, RequestsPreview, SavedPreview, ShrunkPreview, SpendPreview } from "./preview";
 import { ago, api, compact, isNative, isProblem, moneyOf, num, pct, price, savedIn, seconds, tellApp, usd, useLive, useLook, useNative, type ActivityEvent, type AppNotice, type GatewayInfo, type GatewaySettings, type OtherRoute, type Overview, type Palette, type Provider, type PublicModel, type Range, type TestResult, type ThemeChoice, type Totals } from "./api";
 
-type View = "overview" | "activity" | "apps" | "providers" | "documents" | "settings";
+type View = "overview" | "activity" | "apps" | "providers" | "auto" | "documents" | "settings";
 const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
   { id: "overview", label: "Overview", icon: LayoutGrid },
   { id: "activity", label: "Activity", icon: ActivityIcon },
   { id: "apps", label: "Apps", icon: AppWindow },
   { id: "providers", label: "Providers", icon: Plug },
+  { id: "auto", label: "Auto", icon: Shuffle },
   { id: "documents", label: "Documents", icon: FileText },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
@@ -129,7 +131,7 @@ export const eventText = (e: ActivityEvent) => {
 };
 /** Requests beside the chat itself. */
 const PURPOSES: Partial<Record<NonNullable<ActivityEvent["purpose"]>, string>> = { helper: "For a helper agent", memory: "For ZCode's memory", page: "To read a web page", title: "For the chat's title" };
-const purposeOf = (e: ActivityEvent) => (e.purpose && PURPOSES[e.purpose]) || "";
+const purposeOf = (e: ActivityEvent) => [(e.purpose && PURPOSES[e.purpose]) || "", e.auto === undefined ? "" : e.auto ? `Picked by Auto: ${e.auto}` : "Picked by Auto"].filter(Boolean).join(". ");
 type Tab = "all" | "saved" | "problems" | "chats";
 function ActivityView({ names, others, toast }: { names: Record<string, string>; others: OtherRoute[]; toast: Toast }) {
   const { data, error } = useLive<{ events: ActivityEvent[] }>("activity");
@@ -486,6 +488,7 @@ export default function App() {
           {view === "activity" && <ActivityView names={names} others={providers.data?.others ?? []} toast={toast} />}
           {view === "apps" && <AppsView toast={toast} go={go} />}
           {view === "providers" && <ProvidersView notices={notices} providers={providers.data?.providers ?? null} error={providers.error} reload={() => void providers.reload()} toast={toast} />}
+          {view === "auto" && <AutoView toast={toast} />}
           {view === "documents" && <DocumentsView toast={toast} onAnswer={() => void alerts.reload()} go={go} />}
           {view === "settings" && <SettingsView gateway={gateway} look={look} toast={toast} onRestart={restart} go={go} />}
           </>}

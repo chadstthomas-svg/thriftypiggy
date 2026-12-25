@@ -51,6 +51,19 @@ export interface ActivityEvent {
   afresh?: { requests: number; saved: number; paidBack: number | null; over: boolean };
   /** Pictures and files that went out as text, because the model cannot take them. */
   read?: number;
+  /** Auto picked the model. Says what was against those before it, or nothing when it was the first. */
+  auto?: string;
+}
+/** A model that Auto can ask. `id` is "provider|model". */
+export interface AutoModel { id: string; name: string; provider: string; model: string; billing: Billing; sees: boolean | null; main: boolean }
+/** One step of a staircase. `against` is why it cannot answer now, `until` when it is asked again. */
+export interface AutoStep { id: string; name: string; billing: Billing | null; against: string; until: number | null }
+export interface AutoInfo {
+  gateway: GatewayInfo; on: boolean; quick: AutoStep[]; work: AutoStep[]; models: AutoModel[];
+  /** Since midnight. No dollars where nothing is paid per token. */
+  used: Record<string, { requests: number; tokens: number; dollars: number | null }>;
+  /** Dollars, or tokens for models that nothing is paid for. */
+  limits: { total: number | null; models: Record<string, number> };
 }
 export interface Provider {
   id: string; name: string; apiType: string | null; models: string[]; baseUrl: string | null; viaGateway: boolean; hasKey: boolean; compaction: boolean;
@@ -73,7 +86,7 @@ export interface ConnectedApp {
 export interface Link { id: string; name: string; baseUrl: string | null; address: string; last: LastRequest | null }
 export interface AppsInfo { gateway: GatewayInfo; apps: ConnectedApp[]; links: Link[]; documents: boolean; tool: { name: string; command: string; args: string[] } }
 export interface AppNotice { id: string; at: number; provider: string; kind: "quota" | "key" | "added" | "question" | "plan"; title: string; text: string; view: "providers" | "settings" | "documents" | "apps"; shown: boolean; hidden: boolean }
-export interface GatewaySettings { compactionEnabled: boolean; triggerTokens: number; preserveTokens: number; compressRate: number | "auto"; rememberChats: boolean; readPictures: boolean; shrinkDocuments: "ask" | "yes" | "no"; autoRoute: boolean; routeGlm: boolean; bypassProviders: string[]; modelStarts: Record<string, number>; providerStarts: Record<string, number>; priceAs: Record<string, string> }
+export interface GatewaySettings { autoSteps: { quick: string[]; work: string[] } | null; autoLimits: { total: number | null; models: Record<string, number> }; compactionEnabled: boolean; triggerTokens: number; preserveTokens: number; compressRate: number | "auto"; rememberChats: boolean; readPictures: boolean; shrinkDocuments: "ask" | "yes" | "no"; autoRoute: boolean; routeGlm: boolean; bypassProviders: string[]; modelStarts: Record<string, number>; providerStarts: Record<string, number>; priceAs: Record<string, string> }
 export interface ReadFile { name: string; kind: string; unit: string; total: number; tokens: number; pages: { number: number; text: string; scanned: boolean; name?: string | null }[] }
 /** One thing "Check for problems" looked at. A fix opens a page or is a change that can be made at once. */
 export interface Finding { state: "ok" | "info" | "warn" | "bad"; title: string; text: string; fix?: { label: string; view?: string; method?: string; path?: string; body?: unknown } }

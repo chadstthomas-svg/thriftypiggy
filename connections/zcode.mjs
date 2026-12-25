@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isAuto, removeAuto } from '../auto-models.mjs';
 import { defaultConfigPath, readConfig, writeConfig } from '../provider-config.mjs';
 import { HOLD_PATH } from '../provider-sync.mjs';
 import { isGatewayUrl, readRoutes, restoreProviders, routeProviders, writeRoutes } from '../routing.mjs';
@@ -11,7 +12,8 @@ export async function zcodeStatus({ glm = false } = {}) {
   let data;
   try { data = await readConfig(defaultConfigPath()); } catch (error) { return { found: error.code !== 'ENOENT', on: false, routes: [], ...(error.code === 'ENOENT' ? {} : { problem: error.message }) }; }
   const routes = await readRoutes();
-  const list = data.config.providerConfigRules.providerRules.map(rule => ({ id: rule.providerId, name: rule.providerName ?? rule.providerId, on: isGatewayUrl(rule.config?.api?.baseUrl), upstream: isGatewayUrl(rule.config?.api?.baseUrl) ? routes[rule.providerId] ?? null : rule.config?.api?.baseUrl ?? null, ask: false }));
+  // Auto is this app's own entry, not a provider.
+  const list = data.config.providerConfigRules.providerRules.filter(rule => !isAuto(rule)).map(rule => ({ id: rule.providerId, name: rule.providerName ?? rule.providerId, on: isGatewayUrl(rule.config?.api?.baseUrl), upstream: isGatewayUrl(rule.config?.api?.baseUrl) ? routes[rule.providerId] ?? null : rule.config?.api?.baseUrl ?? null, ask: false }));
   // Those that cannot be routed, GLM subscriptions for one, are not missing.
   const able = new Set(routeProviders(structuredClone(data), { ...routes }, { glm }).filter(([, outcome]) => /routed/.test(outcome)).map(([id]) => id));
   return { found: true, on: list.some(route => route.on), partly: list.some(route => route.on) && list.some(route => !route.on && able.has(route.id)), ask: false, routes: list.filter(route => route.on || able.has(route.id)) };
@@ -34,6 +36,8 @@ export async function disconnectZcode({ dryRun = false } = {}) {
   if (!dryRun) { mkdirSync(dirname(HOLD_PATH), { recursive: true }); writeFileSync(HOLD_PATH, ''); }
   const data = await readConfig(defaultConfigPath());
   const before = JSON.stringify(data);
+  // Without the gateway nobody would answer for Auto.
+  removeAuto(data);
   const report = restoreProviders(data, await readRoutes());
   if (!dryRun && JSON.stringify(data) !== before) await writeConfig(defaultConfigPath(), data);
   return report;

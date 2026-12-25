@@ -5,6 +5,8 @@ ThriftyPiggy runs on your PC. There is no account, no tracking and no crash repo
 | What | Where it goes | When |
 | --- | --- | --- |
 | Your chats, with your provider key | To the provider you set in your AI app, as before | Every request of a connected app |
+| Your chats on Auto, with the key ZCode has for that provider | To the models in Auto's lists, whichever answers | Only when you switched Auto on and picked it in ZCode. You choose who is in the lists |
+| The question when a used-up MiniMax plan is back, with its key | To MiniMax | When Auto finds the plan used up |
 | The older part of a very long chat | To ScaleDown (api.scaledown.ai), which sends back a shorter version | Only with a ScaleDown key, and only for chats past the point where shrinking starts. Can be turned off as a whole and per provider. System prompts are not sent, and common key formats are removed first, which is pattern matching and no guarantee |
 | The text of a long document | To ScaleDown | Only after you said yes to that question |
 | A request for the price list | To openrouter.ai, and to models.dev when needed | Once a day; it says nothing about you or your use |
