@@ -1,5 +1,5 @@
 // Runs in the browser: turns the numbered frames of the server into an MP4 file (H.264, no sound)
-// and a small moving picture (WebP) for README.md, where GitHub does not play a video from the project.
+// and a moving picture (WebP) of the same film for README.md, where GitHub does not play a video from the project.
 const u8 = (...n) => Uint8Array.from(n), u16 = n => u8(n >> 8, n), u32 = n => u8(n >>> 24, n >>> 16, n >>> 8, n), text = s => new TextEncoder().encode(s), zero = n => new Uint8Array(n);
 const join = parts => { const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0)); let at = 0; for (const part of parts) { all.set(part, at); at += part.length; } return all; };
 const box = (name, ...parts) => { const body = join(parts); return join([u32(body.length + 8), text(name), body]); };
@@ -26,12 +26,12 @@ const l16 = n => u8(n, n >> 8), l24 = n => u8(n, n >> 8, n >> 16), l32 = n => u8
 const part = (name, ...parts) => { const body = join(parts); return join([text(name), l32(body.length), body, zero(body.length % 2)]); };
 
 /** Keeps only the rectangle that changed since the last picture, so a mostly still film stays small. */
-function preview(width, height, step) {
+function preview(width, height) {
   const canvas = new OffscreenCanvas(width, height), pen = canvas.getContext('2d', { alpha: false, willReadFrequently: true }), pictures = [];
   let last;
   pen.imageSmoothingQuality = 'high';
   return {
-    async add(source) {
+    async add(source, step) {
       pen.drawImage(source, 0, 0, width, height);
       const now = new Uint32Array(pen.getImageData(0, 0, width, height).data.buffer);
       let left = width, top = height, right = -1, bottom = -1;
@@ -47,14 +47,21 @@ function preview(width, height, step) {
       pictures.push({ left, top, w, h, time: step, data: file.slice(at, at + 8 + size() + size() % 2) });
     },
     file() {
-      const body = join([text('WEBP'), part('VP8X', u8(2, 0, 0, 0), l24(width - 1), l24(height - 1)), part('ANIM', l32(0xffffffff), l16(1)), ...pictures.map(p => part('ANMF', l24(p.left / 2), l24(p.top / 2), l24(p.w - 1), l24(p.h - 1), l24(p.time), u8(2), p.data))]);
+      const body = join([text('WEBP'), part('VP8X', u8(2, 0, 0, 0), l24(width - 1), l24(height - 1)), part('ANIM', l32(0xffffffff), l16(0)), ...pictures.map(p => part('ANMF', l24(p.left / 2), l24(p.top / 2), l24(p.w - 1), l24(p.h - 1), l24(p.time), u8(2), p.data))]);
       return new Blob([text('RIFF'), l32(body.length), body], { type: 'image/webp' });
     }
   };
 }
 
+/** Straight from memory: as files (blobs), hundreds of frames do not fit once the disk is nearly full. */
+async function load(i, pen) {
+  const decoder = new ImageDecoder({ type: 'image/jpeg', data: await (await fetch(`/frame/${i}`)).arrayBuffer() }), { image } = await decoder.decode();
+  pen.drawImage(image, 0, 0); image.close(); decoder.close();
+}
+
 window.encode = async ({ width, height, fps, count, bitrate }) => {
-  const small = preview(800, 450, 100);
+  const small = preview(1200, 675), every = 2, time = i => Math.round(i * 1000 / fps);
+  const picture = new OffscreenCanvas(width, height), pen = picture.getContext('2d', { alpha: false });
   const chunks = []; let avcC, colours, failed;
   const encoder = new VideoEncoder({ error: error => { failed = error; }, output(chunk, meta) {
     if (meta?.decoderConfig?.description) { avcC = new Uint8Array(meta.decoderConfig.description).slice(); colours = meta.decoderConfig.colorSpace; }
@@ -64,8 +71,9 @@ window.encode = async ({ width, height, fps, count, bitrate }) => {
   encoder.configure({ codec: 'avc1.640028', width, height, framerate: fps, bitrate, bitrateMode: 'variable', latencyMode: 'quality', hardwareAcceleration: 'prefer-software', avc: { format: 'avc' } });
   for (let i = 0; i < count; i++) {
     if (failed) throw failed;
-    const picture = await createImageBitmap(await (await fetch(`/frame/${i}`)).blob()), frame = new VideoFrame(picture, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
-    encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 }); frame.close(); if (i % (fps / 10) === 0) await small.add(picture); picture.close();
+    await load(i, pen);
+    const frame = new VideoFrame(picture, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+    encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 }); frame.close(); if (i % every === 0) await small.add(picture, time(i + every) - time(i) + (i + every >= count ? 3000 : 0)); // the end card stays a while before the film starts over
     while (encoder.encodeQueueSize > 8) await new Promise(resolve => setTimeout(resolve, 5));
   }
   await encoder.flush(); if (failed) throw failed;

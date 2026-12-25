@@ -1,3 +1,4 @@
 #!/bin/sh
-# Refuses a push that would upload a key.
-exec node tools/check-secrets.mjs
+# Refuses a push that would upload a key, or a private history to the public project.
+node tools/check-history.mjs "$2" || exit 1
+exec node tools/check-secrets.mjs </dev/null

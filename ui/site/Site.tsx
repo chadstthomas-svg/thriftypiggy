@@ -160,7 +160,7 @@ export function Site() {
               </div>
               <p className="cb-faint text-[13px]">For Intel and AMD. There is also a version <a className="underline underline-offset-2" href={`${REPO}/releases/latest/download/ThriftyPiggy-Setup-arm64.exe`}>for ARM</a>, such as Snapdragon. Windows warns about it, because it is not signed yet. <a className="underline underline-offset-2" href={`${REPO}#mac-and-linux`}>Mac and Linux</a> run it from the code.</p>
             </div>
-            <video className="aspect-video w-full rounded-[22px] bg-[var(--cb-ocean)] shadow-[var(--cb-shadow-pop)]" controls muted playsInline preload="metadata" poster="./poster.jpg" src="./thriftypiggy.mp4" aria-label="A short film without sound that shows how ThriftyPiggy works. Its captions are part of the picture." />
+            <video id="film" className="aspect-video w-full scroll-mt-6 rounded-[22px] bg-[var(--cb-ocean)] shadow-[var(--cb-shadow-pop)]" controls muted playsInline preload="metadata" poster="./poster.jpg" src="./thriftypiggy.mp4" aria-label="A short film without sound that shows how ThriftyPiggy works. Its captions are part of the picture." />
           </section>
           <Simulator />
           <section className="grid gap-5" aria-labelledby="how-title">

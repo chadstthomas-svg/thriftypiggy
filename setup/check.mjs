@@ -3,12 +3,14 @@
 //   node tools/build.mjs, then: npm run test:setup
 // An ARM PC can also run the other one: node tools/build.mjs x64, then: node setup/check.mjs x64
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const chip = process.argv[2] ?? process.arch;
@@ -20,6 +22,8 @@ execFileSync('dotnet', ['publish', 'setup/Setup.csproj', '-c', 'Release', '-o', 
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 // Nothing here may point at the settings of the AI apps on this PC.
 const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ANTHROPIC|CLAUDE|OPENAI|CODEX|OPENCODE|XDG|GATEWAY|THRIFTYPIGGY)_|_API_KEY$/i.test(name)));
+// Two scratch PCs are tested at the same time, so nothing may hold up this process: the other one could miss a brief moment.
+const output = async (command, args, options) => (await promisify(execFile)(command, args, { encoding: 'utf8', ...options })).stdout.trim();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pass = name => console.log('PASS', name);
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -62,9 +66,9 @@ async function pc(label, port) {
   return { home, target, url, env, config, claude, upstream, run, health, back, longReply, outcome: () => outcome, close: () => { slow.closeAllConnections(); slow.close(); } };
 }
 /** The short form Windows keeps for a long name (C:\\Users\\LONGNA~1), or the same path where that is turned off. */
-const shortened = folder => execFileSync('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${folder}').ShortPath`], { encoding: 'utf8' }).trim();
+const shortened = folder => output('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${folder}').ShortPath`]);
 /** The program a process runs, to see that the bundled Node.js is the one in use. */
-const programOf = pid => execFileSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Path`], { encoding: 'utf8' }).trim();
+const programOf = pid => output('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).Path`]);
 // Also ends what a broken-off run left on the same ports. After a failure a test's own app is still there, and it would start its gateway again.
 const stopAll = () => execFileSync('powershell', ['-NoProfile', '-Command', 'foreach ($round in 1, 2) { Get-Process ThriftyPiggy, ScaleDown, DocumentReader, node -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($env:TEST_HOME) } | Stop-Process -Force; Start-Sleep -Milliseconds 300 }; exit 0'], { env: { ...process.env, TEST_HOME: join(base, '..', 'thriftypiggy-setup-') } });
 
@@ -79,7 +83,7 @@ async function everyday() {
   assert.equal(first.version, version);
   assert.equal(outcome()?.ok, true);
   assert.doesNotMatch(readFileSync(join(target, '.env'), 'utf8'), /GATEWAY_PORT/, 'an existing install keeps its port');
-  assert.equal(programOf(first.pid), join(target, 'node', 'node.exe'));
+  assert.equal(await programOf(first.pid), join(target, 'node', 'node.exe'));
   assert.ok(readFileSync(join(target, 'THIRD-PARTY.txt'), 'utf8').includes('PdfPig') && existsSync(join(target, 'LICENSE')) && existsSync(join(target, 'node', 'LICENSE.txt')));
   pass('installs and starts, with its own Node.js');
 
@@ -116,10 +120,10 @@ async function everyday() {
   const { GATEWAY_PORT: _port, ...plain } = env;
   const other = join(home, 'fresh');
   mkdirSync(other);
-  assert.equal(await run(good, [], { ...plain, THRIFTYPIGGY_INSTALL_DIR: shortened(other) }), 0);
+  assert.equal(await run(good, [], { ...plain, THRIFTYPIGGY_INSTALL_DIR: await shortened(other) }), 0);
   assert.match(readFileSync(join(other, '.env'), 'utf8'), /^GATEWAY_PORT=478\d\d$/m);
   assert.ok(existsSync(join(other, 'connections', 'index.mjs')) && !existsSync(join(other, 'connections', 'index.test.mjs')));
-  const chosen = execFileSync(join(other, 'node', 'node.exe'), ['--input-type=module', '-e', "import { PORT } from './port.mjs'; console.log(PORT)"], { cwd: other, env: plain, encoding: 'utf8' }).trim();
+  const chosen = await output(join(other, 'node', 'node.exe'), ['--input-type=module', '-e', "import { PORT } from './port.mjs'; console.log(PORT)"], { cwd: other, env: plain });
   assert.match(readFileSync(join(other, '.env'), 'utf8'), new RegExp(`^GATEWAY_PORT=${chosen}$`, 'm'));
   pass('a new install picks a free port of its own, and the gateway uses it');
   close();
@@ -132,8 +136,8 @@ async function renamed() {
   // This version dressed up as the old one: its gateway, its app under the old name, and no Node.js of its own.
   for (const file of readdirSync(root).filter(file => /\.mjs$/.test(file) && !/test\.mjs$|^verify-/.test(file))) cpSync(join(root, file), join(old, file));
   writeFileSync(join(old, 'package.json'), JSON.stringify({ ...json(join(root, 'package.json')), version: '1.6.0' }));
-  cpSync(join(root, 'connections'), join(old, 'connections'), { recursive: true });
-  cpSync(join(root, 'dist', chip), join(old, 'app'), { recursive: true });
+  await cp(join(root, 'connections'), join(old, 'connections'), { recursive: true });
+  await cp(join(root, 'dist', chip), join(old, 'app'), { recursive: true });
   renameSync(join(old, 'app', 'ThriftyPiggy.exe'), join(old, 'app', 'ScaleDown.exe'));
   const state = {
     '.env': 'SCALEDOWN_API_KEY=test-only-key\n', 'routes.json': JSON.stringify({ p: upstream }),

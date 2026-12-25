@@ -46,11 +46,12 @@ const frames = [], wanted = new Map(); const made = {};
 const server = http.createServer(async (request, response) => {
   const path = decodeURIComponent(new URL(request.url, 'http://local').pathname);
   if (request.method === 'POST') { const parts = []; for await (const part of request) parts.push(part); made[path.slice(1)] = Buffer.concat(parts); return response.end(); }
-  if (path.startsWith('/frame/')) { const i = Number(path.slice(7)); const frame = frames[i] ?? await new Promise(resolve => wanted.set(i, resolve)); frames[i] = null; return response.writeHead(200, { 'content-type': 'image/jpeg' }).end(frame); }
+  if (path.startsWith('/frame/')) { const i = Number(path.slice(7)); const frame = frames[i] ?? await new Promise(resolve => wanted.set(i, resolve)); frames[i] = null; return response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' }).end(frame); }
   const file = path.startsWith('/shots/') ? join(shots, path.slice(7)) : join(root, path);
   if (!TYPES[file.split('.').pop()] || !(file.startsWith(root + sep) || file.startsWith(shots + sep)) || !existsSync(file)) return response.writeHead(404).end();
   response.writeHead(200, { 'content-type': TYPES[file.split('.').pop()], 'cache-control': 'no-store' }).end(readFileSync(file));
 });
+server.keepAliveTimeout = 0; // the encoder may be busy for a while between two frames
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 const at = `http://127.0.0.1:${server.address().port}`, browser = await openBrowser();
 
@@ -77,5 +78,5 @@ try {
       await pages[0].run('draw(16.9)'); writeFileSync(join(site, 'poster.jpg'), await pages[0].picture({ format: 'jpeg', quality: 86 }));
     }
   }
-} finally { browser.close(); server.closeAllConnections(); server.close(); }
+} finally { await browser.close(); server.closeAllConnections(); server.close(); }
 process.exit();

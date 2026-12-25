@@ -1,8 +1,9 @@
 // Tests and builds, then installs on this PC (update.cmd) or tags a release (release.cmd), which GitHub
 // then builds for everyone. Stops at the first failure, before anything on this PC or on GitHub has changed.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { releaseCommit } from './release-commit.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const release = process.argv.includes('--release');
@@ -28,19 +29,14 @@ const step = (label, command, args) => new Promise((resolve, reject) => {
   });
 });
 const all = async steps => { const failed = (await Promise.allSettled(steps)).filter(result => result.reason); if (failed.length) throw new Error(failed.map(result => result.reason.message).join('\n\n')); };
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 
 try {
-  if (release) {
-    if (git('status', '--porcelain')) throw new Error('Commit your changes first, so the release matches the code.');
-    if (!git('remote', 'get-url', 'origin').includes(slug)) throw new Error(`"origin" is not ${slug}, where the app looks for updates.`);
-    if (git('ls-remote', '--tags', 'origin', `v${version}`)) throw new Error(`Version ${version} is already published. Raise "version" in package.json first.`);
-  }
+  const publish = release && releaseCommit({ root, slug, version });
   await all([step('gateway tests', 'node', ['--test']), step('key check', 'node', ['tools/check-secrets.mjs']), step('build', 'node', ['tools/build.mjs'])]);
   // These use what was just built.
   await all([step('installer tests', 'node', ['setup/check.mjs']), step('app tests', 'npm', ['run', 'test:app'])]);
   if (release) {
-    await step('push', 'git', ['push', 'origin', 'HEAD:main', `HEAD:refs/tags/v${version}`]);
+    await step('push', 'git', ['push', '--atomic', publish.remote, `${publish.commit}:refs/heads/main`, `${publish.commit}:refs/tags/v${version}`]);
     console.log(`\nGitHub now builds version ${version}: https://github.com/${slug}/actions\nIt ends as a draft under Releases. The app offers it once you publish that.`);
   } else {
     await step('install', `${root}dist-setup\\ThriftyPiggy-Setup-${process.arch}.exe`, ['--quiet']);

@@ -1,8 +1,8 @@
 # ThriftyPiggy
 
-<a href="https://chadstthomas-svg.github.io/thriftypiggy/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="ui/site/public/social.png"><img src="assets/film-preview.webp" width="800" alt="A short film. Every new message sends the whole chat again. ThriftyPiggy shortens the older part first; recent messages stay exactly as they are. In a long chat, that adds up."></picture></a>
+<a href="https://chadstthomas-svg.github.io/thriftypiggy/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="ui/site/public/social.png"><img src="assets/film-preview.webp" width="100%" alt="A short film. Every new message sends the whole chat again. ThriftyPiggy shortens the older part first; recent messages stay exactly as they are. In a long chat, that adds up."></picture></a>
 
-**[See what you would save](https://chadstthomas-svg.github.io/thriftypiggy/#simulator)** with your provider, or **[watch the film](https://chadstthomas-svg.github.io/thriftypiggy/)** (28 seconds, no sound).
+**[See what you would save](https://chadstthomas-svg.github.io/thriftypiggy/#simulator)** with your provider, or [watch the film full screen](https://chadstthomas-svg.github.io/thriftypiggy/#film) (28 seconds, no sound).
 
 Long AI chats are expensive: every new message sends the whole history again. ThriftyPiggy is a small Windows app that sits between your AI apps and their providers and makes long histories shorter, with [ScaleDown](https://scaledown.ai) doing the shrinking. It also reads PDFs, Office files, scans and pictures on your PC and gives your AI apps the parts that matter.
 

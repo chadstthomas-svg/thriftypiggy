@@ -1,6 +1,6 @@
 // A headless Edge or Chrome, driven without any package.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,7 +23,11 @@ export async function openBrowser() {
   };
   const all = await connect(`ws://127.0.0.1:${port}${address}`);
   return {
-    close: () => child.kill(),
+    async close() {
+      const gone = new Promise(resolve => child.once('exit', resolve));
+      await Promise.race([all('Browser.close').catch(() => {}), sleep(2000)]); await Promise.race([gone, sleep(3000)]); child.kill();
+      try { rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { console.log(`Could not be cleared: ${folder}`); }
+    },
     async page(url, width, height, scale = 1) {
       // A window of its own: a tab behind another one is not drawn.
       const { targetId } = await all('Target.createTarget', { url: 'about:blank', newWindow: true });
