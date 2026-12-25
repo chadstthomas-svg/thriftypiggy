@@ -1,6 +1,7 @@
 import { lift } from './attachments.mjs';
-import { ARCHIVE_HEADER, NON_TEXT } from './shim.mjs';
+import { ARCHIVE_HEADER, NON_TEXT, NOTICE } from './shim.mjs';
 import { createHash } from 'node:crypto';
+import { findShrunk, noteDown, NOTES, ownWords, piecesOf } from './recognise.mjs';
 import { compress, summarize } from './scaledown.mjs';
 
 // Compaction is a one-off checkpoint, not a per-turn rewrite. Provider prompt caches
@@ -11,6 +12,8 @@ const MAX_CHECKPOINTS = 200;
 const FAILURE_COOLDOWN_MS = 60000;
 const MAX_QUOTE_CHARS = 2000;
 const MAX_QUOTED_CHARS = 40000;
+// Notices that come back every few turns and say nothing about the work.
+const ROUTINE = /^<system-reminder>\s*(?:The TodoWrite tool hasn't been used|The user hasn't heard from you)/;
 // A chat that would still fill this much of the trigger is condensed further before use, so
 // it does not have to be shrunk (and lose the provider's cache) again almost at once.
 const FULL_SHARE = 0.8;
@@ -18,11 +21,6 @@ export const SECRET = /\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|A
 
 // Clients move cache_control markers between turns; they do not change the content.
 const stable = value => JSON.stringify(value, (key, inner) => (key === 'cache_control' ? undefined : inner));
-// What a message is recognised by when the chat around it has changed: its content, and the ids of its tool calls.
-const shortHash = text => createHash('sha256').update(text).digest('base64url').slice(0, 12);
-const markOf = (item, { calls, results }) => [shortHash(stable(item)), calls.length + results.length ? shortHash(JSON.stringify([calls, results])) : ''];
-/** So much of a shrunk part has to be unchanged, by size, to recognise it in a chat that was edited. */
-const SAME_SHARE = 0.7;
 
 export function estimateTokens(value) {
   if (value === undefined) return 0;
@@ -34,6 +32,19 @@ export function estimateTokens(value) {
   return Math.ceil(json.length / 4);
 }
 
+/** What was said, taken apart: the user's own words (rank 0), the model's (1), the app's (2) and its routine reminders (3). */
+function wordsOf(speaker, prose = '') {
+  return (speaker === 'assistant' ? [prose] : prose.split(NOTICE)).map(part => part.trim()).filter(Boolean).map(part => ({
+    quote: part.length <= MAX_QUOTE_CHARS ? `${speaker}: ${part}` : '',
+    text: `${speaker}: ${part}`,
+    rank: speaker === 'assistant' ? 1 : ROUTINE.test(part) ? 3 : NOTICE.test(part) ? 2 : 0
+  }));
+}
+
+/** What a shrunk chat is best recognised by: the first thing in it that the user wrote. */
+const firstWords = segments => segments.flatMap(segment => segment.quotes).filter(quote => quote.startsWith('user: ')).flatMap(quote => wordsOf('user', quote.slice(6))).find(words => words.rank === 0)?.text
+  ?? segments[0].quotes[0] ?? segments[0].digest;
+
 /** What a request consists of, in estimated tokens. `recent` is the part that is never changed. */
 export function whatFills(body, format, keep) {
   const { [format.itemsKey]: items, tools, functions, ...rest } = body;
@@ -42,27 +53,81 @@ export function whatFills(body, format, keep) {
   let recent = 0;
   for (const item of (Array.isArray(items) ? items : [items].filter(Boolean)).toReversed()) {
     const size = estimateTokens(item);
-    const { kind, text, tools: within } = format.describe(item);
+    const { kind, prose, tools: within } = format.describe(item);
     if (within) { parts.tools += size; parts.toolCount += within; } else if (kind === 'system') parts.system += size;
-    else if (text?.startsWith(ARCHIVE_HEADER)) parts.shrunk += size;
+    else if (prose?.startsWith(ARCHIVE_HEADER)) parts.shrunk += size;
     else if (recent < keep && !parts.shrunk) { recent += size; parts.recent += size; }
     else parts.earlier += size;
   }
   return parts;
 }
 
-const segmentText = ({ digest, quotes, files }) => [
+// A chat needs the names of its files again and again, and ScaleDown keeps few of them. So they are listed here, each once.
+const MAX_LISTED_CHARS = 4000;
+const NAMES_FILE = /^(?:assistant: )?tool call (\S+?): .*?"(file_?path|notebook_path|target_file|path)"\s*:\s*("(?:[^"\\]|\\.)+")/i;
+const PATCHES_FILE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/;
+const CHANGES = /write|edit|patch|create|replace|insert|delete|remove|rename/i;
+
+/** The file a tool call names: { path, changed, only }. `only` when the call says little else. */
+function fileOf(line) {
+  const patched = PATCHES_FILE.exec(line)?.[1].trim();
+  if (patched) return { path: patched, changed: true, only: true };
+  const [, tool, key, quoted] = NAMES_FILE.exec(line) ?? [];
+  if (!quoted) return null;
+  let path;
+  try { path = JSON.parse(quoted); } catch { return null; }
+  // A plain "path" may as well be a folder.
+  if (path.length > 300 || (/^path$/i.test(key) && !/\.\w{1,10}$/.test(path))) return null;
+  const changed = CHANGES.test(tool);
+  return { path, changed, only: changed || /read|view|open/i.test(tool) };
+}
+
+const samePath = path => path.replaceAll('\\', '/');
+
+/** Adds the files that the tool calls in these texts name to `known`: path -> whether it was changed, the last used at the end. */
+function filesTouched(texts, known = []) {
+  const found = new Map();
+  const add = (path, changed) => {
+    const before = found.get(samePath(path));
+    found.delete(samePath(path));
+    found.set(samePath(path), [path, changed || Boolean(before?.[1])]);
+  };
+  known.forEach(([path, changed]) => add(path, changed));
+  for (const line of texts.flatMap(text => text.split('\n'))) {
+    const file = fileOf(line);
+    if (file) add(file.path, file.changed);
+  }
+  return [...found.values()];
+}
+
+/** One line for each folder, first what was changed. When there are too many files, those not used for longest are left out. */
+function fileList(touched) {
+  const lines = new Map();
+  let room = MAX_LISTED_CHARS;
+  for (const [path, changed] of touched.toReversed().sort((one, other) => other[1] - one[1])) {
+    const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    const head = `${changed ? 'changed' : 'only read'}${at > 0 ? ` in ${path.slice(0, at)}` : ''}`;
+    const name = path.slice(at + 1);
+    room -= name.length + 2 + (lines.has(head) ? 0 : head.length + 2);
+    if (room < 0) break;
+    lines.set(head, [...(lines.get(head) ?? []), name]);
+  }
+  return [...lines].map(([head, names]) => `${head}: ${names.join(', ')}`);
+}
+
+const segmentText = ({ digest, quotes, files, touched }) => [
   ARCHIVE_HEADER,
   quotes.length && `What was said, verbatim and in order:\n${quotes.join('\n')}`,
   files?.length && `Pictures and files from that part, as text. Recognised text may contain mistakes:\n${files.join('\n')}`,
+  touched?.length && `Files in that part:\n${fileList(touched).join('\n')}`,
   `Tool activity, condensed:\n${digest}`
 ].filter(Boolean).join('\n\n');
 
 // ScaleDown keeps or drops whole blocks, so the one error line in a long log can vanish with
 // its block, and so can a one-line result. Lines that look unlike the repetitive output around them,
 // short results, and the list of tool calls are therefore kept word for word when the digest no longer
-// has them.
-const MAX_KEPT_CHARS = 12000;
+// has them. Calls that only name a file are in the list of files.
+const MAX_KEPT_CHARS = 8000;
 const MAX_SHORT_RESULT = 400;
 const MAX_SHORT_RESULTS = 4000;
 const shapeOf = line => line.trim().replace(/[\p{L}\p{N}_]+/gu, 'w').replace(/\s+/g, ' ');
@@ -83,7 +148,7 @@ function keptLines(texts, digest) {
   let room = MAX_KEPT_CHARS;
   let roomForResults = MAX_SHORT_RESULTS;
   for (const text of texts.toReversed()) {
-    const calls = text.split('\n').filter(line => /^(?:assistant: )?tool call /.test(line)).map(line => line.replace('assistant: ', '').slice(0, 200));
+    const calls = text.split('\n').filter(line => /^(?:assistant: )?tool call /.test(line) && !fileOf(line)?.only).map(line => line.replace('assistant: ', '').slice(0, 200));
     const results = text.split(/^(?=tool result: )/m).filter(part => part.startsWith('tool result: ')).map(part => part.trim().replace(/\s*\n\s*/g, ' / ')).filter(part => part.length <= MAX_SHORT_RESULT);
     const has = line => digest.includes(line.replace(/^tool result: /, '')) || kept.includes(line);
     for (const line of [...calls, ...standoutLines(text), ...results].reverse()) {
@@ -153,8 +218,8 @@ async function mapLimited(values, limit, worker) {
 }
 
 export function createCompactor(config, fetchImpl, logger, stats, store = null, attachments = null) {
-  const checkpoints = new Map(); // prefix hash -> { lead, cut, kept, marks, segments: [{ digest, quotes, files }] }
-  const running = new Map(); // conversation hash -> promise
+  const checkpoints = new Map(); // prefix hash -> { lead, cut, kept, rest, known, notes, segments: [{ digest, quotes, files, touched }] }
+  const running = new Map(); // conversation -> promise
   const cooldown = new Map();
 
   function remember(key, checkpoint) {
@@ -173,48 +238,25 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
   }
 
   /**
-   * Finds a shrunk chat again after its app changed a few messages in it. ZCode does that when it switches its tool
-   * search off or on: the notes about available tools leave or join the history, and without this the whole
-   * chat would go out in full. Every tool call and result in the replaced part has to be a known one, and
-   * messages that are new there are kept word for word, so nothing gets lost.
+   * Finds a shrunk chat again after its messages changed. That happens when it moves to another model, because every API
+   * writes a chat down differently, and when ZCode switches its tool search off or on: the notes about available
+   * tools leave or join the history. Without this the whole chat would go out in full and be shrunk from the start.
    */
-  function findChanged(items, format, sizes, hashes, after) {
-    const views = items.map(item => format.describe(item));
+  function findChanged(items, format, views, hashes, after) {
     const lead = leadEnd(views);
     if (lead < 0) return undefined;
-    const marks = items.map((item, index) => markOf(item, views[index]));
-    const places = new Map(marks.flatMap(([content, ids], index) => [[content, index], ...(ids ? [[ids, index]] : [])]));
+    const pieces = items.map((item, index) => (views[index].kind === 'system' ? [] : piecesOf(item)));
+    const places = new Map(pieces.flatMap((list, index) => list.map(({ id, same }) => [id || same, index])));
     let best;
     for (const checkpoint of checkpoints.values()) {
-      const known = checkpoint.marks;
-      if (!known?.length) continue;
-      const cut = 1 + (places.get(known.at(-1)[0]) ?? places.get(known.at(-1)[1]) ?? -1);
-      if (cut <= Math.max(lead, after, best?.cut ?? 0)) continue;
-      const [contents, ids] = [0, 1].map(part => new Set(known.map(mark => mark[part]).filter(Boolean)));
-      const open = new Set();
-      const added = new Set();
-      let same = 0;
-      let all = 0;
-      const fits = views.slice(lead, cut).every((view, offset) => {
-        const index = lead + offset;
-        all += sizes[index];
-        view.calls.forEach(id => open.add(id));
-        view.results.forEach(id => open.delete(id));
-        if (contents.has(marks[index][0])) same += sizes[index];
-        else if (!ids.has(marks[index][1])) {
-          if (view.barrier || view.calls.length || view.results.length || !['user', 'system'].includes(view.kind)) return false;
-          added.add(index);
-        }
-        return true;
-      });
-      if (!fits || open.size || same < all * SAME_SHARE) continue;
-      const kept = items.slice(lead, cut).filter((_, offset) => views[lead + offset].kind === 'system' || added.has(lead + offset));
-      best = { ...checkpoint, lead, cut, kept, marks: marks.slice(lead, cut) };
+      const found = checkpoint.known?.length ? findShrunk(checkpoint, items, views, pieces, places, lead) : null;
+      if (found && found.cut > Math.max(lead, after, best?.cut ?? 0)) best = { ...checkpoint, lead, ...found };
     }
     if (!best) return undefined;
     remember(hashes[best.cut], best);
     store?.save(hashes[best.cut], best);
-    logger.info('[gateway] a shrunk chat was recognised although its app changed messages in it');
+    const back = [...best.kept, ...best.rest];
+    logger.info(`[gateway] a shrunk chat was recognised although its messages changed; kept beside it=${back.length} messages, tokens~${estimateTokens(back)}`);
     return best;
   }
 
@@ -224,6 +266,7 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
       ...items.slice(0, checkpoint.lead),
       ...checkpoint.kept,
       ...checkpoint.segments.map(segment => format.archiveItem(segmentText(segment))),
+      ...(checkpoint.rest ?? []),
       ...items.slice(checkpoint.cut)
     ];
   }
@@ -289,7 +332,7 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     };
     const span = items.map(item => {
       const view = format.describe(item, part => (read?.get(part) ? name(read.get(part)) : NON_TEXT));
-      return { ...view, prose: lift(view.prose, name), text: lift(view.text, name) };
+      return { ...view, prose: lift(view.prose, name), activity: lift(view.activity, name) };
     });
     const entries = [...found.values()];
     const long = entries.filter(entry => entry.text.length > (entry.picture ? MAX_PICTURE_CHARS : MAX_FILE_CHARS));
@@ -302,32 +345,37 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     const from = current?.cut ?? lead;
     const prior = current?.segments ?? [];
     const merge = estimateTokens(prior) > start * 0.35;
-    let { span, files } = await readSpan(items.slice(from, cut), format, prior);
+    // Instructions stay beside the shrunk part for good. Words that came back when the chat changed go in with the rest now.
+    const beside = [...(current?.kept ?? []), ...(current?.rest ?? [])];
+    const isSystem = item => format.describe(item).kind === 'system';
+    const replaced = [...beside.filter(item => !isSystem(item)), ...items.slice(from, cut)];
+    let { span, files } = await readSpan(replaced, format, prior);
     if (merge) files = capFiles([...prior.flatMap(segment => segment.files ?? []), ...files]);
-    const kept = [...(current?.kept ?? []), ...items.slice(from, cut).filter((_, index) => span[index].kind === 'system')];
+    const kept = [...beside, ...items.slice(from, cut)].filter(isSystem);
 
-    // Decisions live in what was said, so short messages are quoted word for word, newest
-    // first until the allowance runs out. Tool traffic and the overflow go to ScaleDown.
-    const entries = merge ? prior.flatMap(segment => segment.quotes.map(quote => ({ quote, text: quote }))) : [];
+    // Decisions live in what was said, so short messages are quoted word for word until the allowance runs out: what the
+    // user wrote first, then the replies, then what the app added, each newest first. Tool traffic and the rest go to ScaleDown.
+    const all = merge ? prior.flatMap(segment => segment.quotes.flatMap(quote => wordsOf(quote.startsWith('assistant: ') ? 'assistant' : 'user', quote.replace(/^\w+: /, '')))) : [];
     for (const view of span) {
       if (view.kind === 'system') continue;
-      const speaker = view.kind === 'assistant' ? 'assistant' : 'user';
-      const prose = view.prose?.trim();
-      entries.push({
-        quote: prose && prose.length <= MAX_QUOTE_CHARS ? `${speaker}: ${prose}` : '',
-        text: view.kind === 'tool' ? view.text : `${speaker}: ${view.text}`,
-        toolText: prose ? view.text.replace(prose, '').trim() : ''
-      });
+      const words = wordsOf(view.kind === 'assistant' ? 'assistant' : 'user', view.prose);
+      // What the tools returned comes before what was said next, and a call after what the model said about it.
+      all.push(...(view.kind === 'tool' ? [{ text: view.activity }, ...words] : [...words, { text: view.activity }]));
     }
-    const quotes = new Set();
+    // Of a routine reminder only the newest says anything, such as what is left on the list of tasks.
+    const kindOf = ({ text }) => text.slice(0, 60);
+    const reminders = new Map(all.filter(({ rank }) => rank === 3).map(entry => [kindOf(entry), entry]));
+    const entries = all.filter(entry => entry.rank !== 3 || reminders.get(kindOf(entry)) === entry);
+    const chosen = new Set();
     let allowance = MAX_QUOTED_CHARS;
-    for (const entry of entries.toReversed()) {
-      if (!entry.quote || (!quotes.has(entry.quote) && entry.quote.length > allowance)) continue;
-      if (!quotes.has(entry.quote)) allowance -= entry.quote.length;
-      quotes.add(entry.quote);
-      entry.text = entry.toolText;
+    for (const { quote } of entries.toReversed().filter(entry => entry.quote).sort((one, other) => one.rank - other.rank)) {
+      if (chosen.has(quote) || quote.length > allowance) continue;
+      allowance -= quote.length;
+      chosen.add(quote);
     }
-    const texts = [...(merge ? prior.map(segment => segment.digest) : []), ...entries.map(entry => entry.text)]
+    // In the order of the chat. What was said more than once stands where it was said last.
+    const quotes = [...new Set(entries.toReversed().map(entry => entry.quote).filter(quote => chosen.has(quote)))].reverse();
+    const texts = [...(merge ? prior.map(segment => segment.digest) : []), ...entries.filter(entry => !chosen.has(entry.quote)).map(entry => entry.text)]
       .filter(Boolean).map(text => text.replace(SECRET, '[redacted]'));
     const source = texts.join('\n\n');
 
@@ -335,19 +383,22 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     // used to fold together segments that were already compressed once.
     let method = merge ? 'summarize' : 'compress';
     let digest = await shrink(source, method);
-    const size = untouched + estimateTokens([kept, merge ? [] : prior, [...quotes], files, digest]);
+    const size = untouched + estimateTokens([kept, merge ? [] : prior, quotes, files, digest]);
     if (!merge && size > start * FULL_SHARE && estimateTokens(digest) > config.summaryMaxTokens) {
       const tighter = await shrink(digest, 'summarize').catch(() => digest);
       if (tighter.length < digest.length) [digest, method] = [tighter, 'compress+summarize'];
     }
     // With pictures in it, a part gets smaller even when its text does not.
-    const small = files.length ? estimateTokens([digest, [...quotes], files]) < estimateTokens([items.slice(from, cut), merge ? prior : []]) * 0.85 : digest.length <= source.length * 0.85;
+    const small = files.length ? estimateTokens([digest, quotes, files]) < estimateTokens([replaced, merge ? prior : []]) * 0.85 : digest.length <= source.length * 0.85;
     if (!small) throw new Error('no useful reduction');
     const extra = keptLines(texts, digest);
     if (extra.length) digest += `\n\nActions and single lines from that activity, word for word:\n${extra.join('\n')}`;
-    const segments = [...(merge ? [] : prior), { digest, quotes: [...quotes].reverse(), ...(files.length ? { files } : {}) }];
-    const marks = items.slice(lead, cut).map(item => markOf(item, format.describe(item)));
-    const checkpoint = { lead, cut, kept, marks, segments, info: { ...about, at: Date.now(), was: estimateTokens(items.slice(lead, cut)), now: estimateTokens(segments) } };
+    // What an earlier part lists already is not said again, unless it has been changed since.
+    const listed = new Map(prior.flatMap(segment => segment.touched ?? []).map(([path, changed]) => [samePath(path), changed]));
+    const touched = merge ? filesTouched(texts, prior.flatMap(segment => segment.touched ?? [])) : filesTouched(texts).filter(([path, changed]) => !listed.has(samePath(path)) || changed > listed.get(samePath(path)));
+    const segments = [...(merge ? [] : prior), { digest, quotes, ...(files.length ? { files } : {}), ...(touched.length ? { touched } : {}) }];
+    const known = [...(current?.known ?? []), ...noteDown(replaced.filter(item => !isSystem(item)))];
+    const checkpoint = { lead, cut, kept, known, notes: NOTES, segments, info: { ...about, at: Date.now(), was: estimateTokens(items.slice(lead, cut)), now: estimateTokens(segments) } };
     remember(hashes[cut], checkpoint);
     store?.save(hashes[cut], checkpoint);
     return method;
@@ -371,14 +422,22 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     const start = Math.min(Math.max(plan.start, fixed + plan.keep + archive * 1.5), Math.max(plan.start, plan.most * 0.85));
     let current = latest(hashes);
     if (!current && before > start && restore()) current = latest(hashes);
-    if (current && !current.marks) {
-      // Shrunk by an older version, which did not note down what it replaced.
-      current = { ...current, marks: items.slice(current.lead, current.cut).map(item => markOf(item, format.describe(item))) };
+    if (current && current.notes !== NOTES) {
+      // Shrunk by an older version, which noted down less about what it replaced, and took notices and pictures from tools for
+      // words of the user when the chat changed models. Those are in the shrunk part, so here they go.
+      const isSystem = item => format.describe(item).kind === 'system';
+      const own = list => (list ?? []).flatMap(item => (isSystem(item) ? [item] : [ownWords(item)].filter(Boolean)));
+      const [kept, rest] = [own(current.kept), own(current.rest)];
+      const beside = new Set(noteDown([...kept, ...rest]).map(([, same]) => same));
+      const known = noteDown(items.slice(current.lead, current.cut).filter(item => !isSystem(item))).filter(([, same]) => !beside.has(same));
+      current = { ...current, kept, rest, known, notes: NOTES };
+      delete current.marks;
       store?.save(hashes[current.cut], current);
     }
     let output = render(items, format, current);
     let after = current ? overhead + estimateTokens(output) : before;
-    const changed = after > start ? findChanged(items, format, sizes, hashes, current?.cut ?? 0) : undefined;
+    const views = after > Math.min(start, plan.most) ? items.map(item => format.describe(item)) : [];
+    const changed = after > start ? findChanged(items, format, views, hashes, current?.cut ?? 0) : undefined;
     if (changed) {
       current = changed;
       output = render(items, format, current);
@@ -392,9 +451,10 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
     let building;
 
     if (after > start || tooBig) {
-      const views = items.map(item => format.describe(item));
       const lead = current?.lead ?? leadEnd(views);
-      const conversation = lead > 0 ? hashes[lead] : '';
+      // Named after its first answer, so that a chat that changes models while it is being shrunk is not shrunk twice.
+      const first = lead > 0 ? items.slice(lead).map(piecesOf).find(list => list.length) : null;
+      const conversation = lead > 0 ? first?.[0].same ?? hashes[lead] : '';
       const from = current?.cut ?? lead;
       let cut = -1;
       let gain = 0;
@@ -414,7 +474,7 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
       const blocked = views.slice(from, cut).some(view => view.barrier);
       if (gain >= archive && !blocked && !running.has(conversation) && !(cooldown.get(conversation) > Date.now())) {
         const started = Date.now();
-        running.set(conversation, build(items, format, hashes, current, lead, cut, overhead + total(sizes.slice(0, lead)) + total(sizes.slice(cut)), start, { provider, model: typeof body.model === 'string' ? body.model : '', chat: conversation })
+        running.set(conversation, build(items, format, hashes, current, lead, cut, overhead + total(sizes.slice(0, lead)) + total(sizes.slice(cut)), start, { provider, model: typeof body.model === 'string' ? body.model : '', chat: current?.info?.chat ?? hashes[lead] })
           .then(method => {
             stats.compactions += 1;
             stats.onCompaction?.({ provider, method, archived: gain, ms: Date.now() - started });
@@ -453,10 +513,10 @@ export function createCompactor(config, fetchImpl, logger, stats, store = null, 
 
     /** What replaced the older part of each chat, without the text itself; the chat used last comes first. */
     chats: () => shrunkChats().map(({ id, segments, info: { chat: _chat, ...info } }) => ({
-      id, ...info, now: info.now ?? estimateTokens(segments), first: (segments[0].quotes[0] ?? segments[0].digest).slice(0, 160),
+      id, ...info, now: info.now ?? estimateTokens(segments), first: firstWords(segments).slice(0, 160),
       messages: segments.reduce((sum, segment) => sum + segment.quotes.length, 0), files: segments.reduce((sum, segment) => sum + (segment.files?.length ?? 0), 0)
     })),
-    chat: id => shrunkChats().find(chat => chat.id === id)?.segments.map(({ digest, quotes, files = [] }) => ({ digest, quotes, files })) ?? null,
+    chat: id => shrunkChats().find(chat => chat.id === id)?.segments.map(({ digest, quotes, files = [], touched = [] }) => ({ digest, quotes, files, touched: fileList(touched) })) ?? null,
 
     async idle() {
       await Promise.all(running.values());

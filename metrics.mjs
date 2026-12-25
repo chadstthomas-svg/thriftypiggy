@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { replaceFileSync } from './files.mjs';
+import { tokensOf } from './pricing.mjs';
 
 // Local usage history for the dashboard: hourly counters per provider plus a short event
 // log. It holds counts, model names, timings
@@ -10,8 +11,12 @@ const HOUR = 3600000;
 const DAY = 24 * HOUR;
 const KEEP_DAYS = 90;
 const MAX_EVENTS = 500;
-const FIELDS = ['requests', 'errors', 'compacted', 'before', 'after', 'input', 'cached', 'output', 'metered', 'compactions', 'failures', 'toolcalls', 'ms', 'priced', 'paid', 'full', 'reply', 'cacheCut', 'fallback'];
-const COSTS = ['priced', 'paid', 'full', 'reply', 'cacheCut', 'fallback'];
+// How long a provider keeps a chat in its cache, roughly.
+const CACHE_LIFE = 10 * 60000;
+const FIELDS = ['requests', 'errors', 'compacted', 'before', 'after', 'input', 'cached', 'output', 'metered', 'compactions', 'failures', 'toolcalls', 'ms', 'priced', 'paid', 'full', 'reply', 'cacheCut', 'valued', 'worth', 'worthFull'];
+const COSTS = ['priced', 'paid', 'full', 'reply', 'cacheCut'];
+// Raised whenever costs are worked out differently than before.
+const COUNTING = 3;
 export const RANGES = { '24h': { count: 24, unit: 'hour' }, '7d': { count: 7, unit: 'day' }, '30d': { count: 30, unit: 'day' } };
 
 const empty = () => Object.fromEntries(FIELDS.map(field => [field, 0]));
@@ -22,7 +27,26 @@ const shiftDays = (time, days) => { const date = new Date(time); date.setDate(da
 
 function describe(totals) {
   const saved = totals.before - totals.after;
-  return { ...totals, saved, moneySaved: totals.full - totals.paid, percentSaved: totals.before ? saved / totals.before : 0, cacheRate: totals.input ? totals.cached / totals.input : null };
+  return { ...totals, saved, moneySaved: totals.full - totals.paid, worthSaved: totals.worthFull - totals.worth, percentSaved: totals.before ? saved / totals.before : 0, cacheRate: totals.input ? totals.cached / totals.input : null };
+}
+
+/**
+ * A shrunk part that is new to a chat makes the provider's cache start over. In full the chat would still have been in there,
+ * as much as the request before was, and that is the share given here. The log knows no chats, but the same model with about
+ * the same length a moment ago will be the same one.
+ */
+function cacheBefore({ at, provider, model, usage, compacted, before, parts }, earlier) {
+  if (!usage || !compacted) return 0;
+  const last = earlier.findLast(old => old.usage && old.provider === provider && old.model === model && at - old.at < CACHE_LIFE && Math.abs(old.before - before) < before * 0.1);
+  return last && last.parts?.shrunk !== parts?.shrunk ? last.usage.cached / last.usage.input : 0;
+}
+
+const TOKENS = ['input', 'cached', 'written', 'output'];
+/** Keeps an hour's tokens by model as well, so that they can be valued at any price later on. */
+function addTokens(bucket, model, requests, tokens) {
+  const kept = (bucket.models ??= {})[model] ??= { requests: 0, sent: {}, full: {} };
+  kept.requests += requests;
+  for (const way of ['sent', 'full']) for (const field of TOKENS) kept[way][field] = (kept[way][field] ?? 0) + tokens[way][field];
 }
 
 // Finds every "usage":{...} object in a (possibly truncated) JSON or event-stream reply.
@@ -58,8 +82,10 @@ export function extractUsage(text) {
   return any && found.input ? { ...found, ...(written ? { written } : {}) } : null;
 }
 
-// price(provider, event) gives { paid, full, reply, cacheCut } in dollars and the source, or null when there is no price.
-export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000, logger = console, price = null } = {}) {
+// price(provider, event) gives { paid, full, reply, cacheCut } in dollars and the source, or { worth, worthFull } where nothing
+// is paid per token, or null when there is no price. worth(provider, model, tokens) gives the latter for many requests at once.
+// free(provider) says that nothing is paid per token there.
+export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000, logger = console, price = null, worth = null, free = () => false } = {}) {
   let state = { version: 1, since: now(), totals: empty(), buckets: {}, events: [] };
   let timer = null;
   let sequence = 0;
@@ -78,26 +104,58 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     }
   }
 
+  // Hours from before tokens were kept by model as well.
+  const unsplit = new Set(Object.keys(state.buckets).filter(key => !state.buckets[key].models));
+
   const cost = (provider, event) => {
     const found = event?.usage && price?.(provider, event);
     if (!found) return {};
-    const { source, ...dollars } = found;
-    return { priced: 1, fallback: source === 'OpenRouter' ? 0 : 1, ...dollars };
+    const { paid, full, reply, cacheCut } = found;
+    // What tokens are worth is worked out when it is shown, so that another price counts for all of them at once.
+    return paid === undefined ? {} : { priced: 1, paid, full, reply, cacheCut };
   };
 
-  // History from before costs were kept: the event log still has what is needed. This starts from
-  // zero, so being cut short and run again does no harm.
-  function priceHistory() {
-    if (!price || state.costed || handedOver) return;
-    for (const counts of [state.totals, ...Object.values(state.buckets)]) for (const field of COSTS) counts[field] = 0;
-    for (const event of state.events) {
-      const bucket = state.buckets[`${Math.floor(event.at / HOUR)}|${event.provider}`];
-      if (!bucket) continue;
+  /**
+   * Puts the history of older versions right, as far as the event log goes back: they had no costs at first, then counted too
+   * much as saved because the chat in full would have stayed in the provider's cache, and had other prices for some models.
+   * Hours that are no longer in the log as a whole stay as they are. modelsOf(provider) names the models it ever served.
+   */
+  function priceHistory(modelsOf = () => []) {
+    if (!price || handedOver || state.counting === COUNTING) return;
+    const hourOf = at => Math.floor(at / HOUR);
+    const first = state.events.length < MAX_EVENTS ? 0 : hourOf(state.events[0].at) + 1;
+    for (const [key, bucket] of Object.entries(state.buckets)) {
+      if (unsplit.has(key)) bucket.models = {};
+      if (Number(key.slice(0, key.indexOf('|'))) < first) continue;
+      for (const field of COSTS) { state.totals[field] -= bucket[field] ?? 0; bucket[field] = 0; }
+    }
+    state.events.forEach((event, index) => {
+      const key = `${hourOf(event.at)}|${event.provider}`;
+      const bucket = state.buckets[key];
+      if (!bucket) return;
+      const hadCache = cacheBefore(event, state.events.slice(0, index));
+      if (hadCache) event.hadCache = hadCache;
+      if (unsplit.has(key) && event.usage?.input && event.model) addTokens(bucket, event.model, 1, tokensOf(event));
+      if (hourOf(event.at) < first) return;
       const counts = cost(event.provider, event);
       addInto(bucket, counts);
       addInto(state.totals, counts);
+    });
+    // Before the log, only the sums of an hour are left. They are clear where a provider has just one model.
+    for (const key of unsplit) {
+      const bucket = state.buckets[key];
+      const models = modelsOf(key.slice(key.indexOf('|') + 1));
+      const logged = Object.values(bucket.models);
+      const rest = field => bucket[field] - logged.reduce((total, { sent }) => total + sent[field], 0);
+      const requests = bucket.metered - logged.reduce((total, one) => total + one.requests, 0);
+      if (models.length !== 1 || requests <= 0 || rest('input') <= 0) continue;
+      const usage = { input: rest('input'), cached: Math.max(0, rest('cached')), output: Math.max(0, rest('output')) };
+      const saved = bucket.before - bucket.after - logged.reduce((total, { sent, full }) => total + full.input - sent.input, 0);
+      addTokens(bucket, models[0], requests, tokensOf({ usage, before: Math.max(0, saved), after: 0 }));
     }
-    state.costed = true;
+    // Money saved was counted too high before this time.
+    state.recounted ??= state.events.length < MAX_EVENTS ? state.since : first * HOUR;
+    state.counting = COUNTING;
     flush();
   }
 
@@ -150,9 +208,13 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
 
   function record({ at, provider, counts, event }) {
     const key = `${Math.floor(at / HOUR)}|${provider}`;
+    const hadCache = event && cacheBefore({ ...event, at, provider }, state.events);
+    if (hadCache) event = { ...event, hadCache };
     counts = { ...counts, ...cost(provider, event) };
-    addInto(state.buckets[key] ??= empty(), counts);
+    const bucket = state.buckets[key] ??= empty();
+    addInto(bucket, counts);
     addInto(state.totals, counts);
+    if (event?.usage?.input && event.model) addTokens(bucket, event.model, 1, tokensOf(event));
     if (event) {
       state.events.push({ id: `${at}-${sequence++}`, at, provider, ...event });
       if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS);
@@ -163,14 +225,32 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     }
   }
 
+  /** What the tokens of an hour are worth at today's public prices, where nothing is paid for them. */
+  function valued(provider, bucket) {
+    const total = { valued: 0, worth: 0, worthFull: 0 };
+    for (const [model, tokens] of Object.entries(bucket.models ?? {})) {
+      const found = worth?.(provider, model, tokens);
+      if (!found) continue;
+      total.valued += tokens.requests;
+      total.worth += found.worth;
+      total.worthFull += found.worthFull;
+    }
+    if (!free(provider)) return total;
+    // Costs from before it was known that nothing is paid there are worked out the same way, so they are a worth as well.
+    const { priced = 0, paid = 0, full = 0 } = bucket;
+    return { ...Object.fromEntries(COSTS.map(field => [field, 0])), ...(priced > total.valued ? { valued: priced, worth: paid, worthFull: full } : total) };
+  }
+
   function sum(from, to, visit) {
     const total = empty();
     for (const [key, bucket] of Object.entries(state.buckets)) {
       const split = key.indexOf('|');
       const at = Number(key.slice(0, split)) * HOUR;
       if (at < from || at >= to) continue;
-      addInto(total, bucket);
-      visit?.(at, key.slice(split + 1), bucket);
+      const provider = key.slice(split + 1);
+      const hour = { ...bucket, ...valued(provider, bucket) };
+      addInto(total, hour);
+      visit?.(at, provider, hour);
     }
     return total;
   }
@@ -180,14 +260,15 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
     priceHistory,
     handOver() { absorb(); flush(); handedOver = true; },
 
-    request({ provider, model, status, ms, before = 0, after = before, compacted = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, room = 0, waited = 0, read = 0 }) {
+    /** `purpose` is what the app needed the request for, if it says so. */
+    request({ provider, model, purpose = null, status, ms, before = 0, after = before, compacted = false, usage = null, toolcall = false, error = '', reason = '', parts = null, start = 0, room = 0, waited = 0, read = 0 }) {
       const failed = Boolean(error) || status >= 400;
       // A refused request spent nothing, so it cannot have saved anything either.
       const sent = failed ? { before: 0, after: 0, compacted: 0 } : { before, after, compacted: compacted ? 1 : 0 };
       add(provider, {
         requests: 1, errors: failed ? 1 : 0, ...sent, ms, toolcalls: toolcall ? 1 : 0,
         ...(usage ? { input: usage.input, cached: usage.cached, output: usage.output, metered: 1 } : {})
-      }, { kind: toolcall ? 'toolcall' : 'request', model, status, ms, before, after, compacted, ...(usage ? { usage } : {}), ...(error ? { error } : {}), ...(failed && reason ? { reason } : {}),
+      }, { kind: toolcall ? 'toolcall' : 'request', model, ...(purpose ? { purpose } : {}), status, ms, before, after, compacted, ...(usage ? { usage } : {}), ...(error ? { error } : {}), ...(failed && reason ? { reason } : {}),
         ...(parts ? { parts } : {}), ...(start ? { start } : {}), ...(room ? { room } : {}), ...(waited ? { waited } : {}), ...(read ? { read } : {}) });
     },
     compaction({ provider, method, archived, ms }) {
@@ -229,6 +310,7 @@ export function createMetrics({ path = null, now = Date.now, saveDelayMs = 2000,
         range, unit, heat,
         series: series.map(({ at, ...slot }) => ({ at, sent: slot.after, ...describe(slot) })),
         since: state.since,
+        recounted: state.recounted ?? state.since,
         totals: describe(totals),
         previous: describe(sum(step(from, -count), from)),
         lifetime: describe(state.totals),

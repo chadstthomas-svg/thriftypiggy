@@ -21,7 +21,7 @@ while(!fresh&&t<end-6e4){const h=new Date(t).getHours();const busy=h>8&&h<23?1:.
  if(c&&r()<.12)m.compaction({provider:p[0],method:'compress',archived:before*.7|0,ms:38000});if(r()<.004)m.compactionFailed({provider:p[0],error:'ScaleDown request failed (502).'})}
  t+=(6+r()*22)*6e4} t=end; if(!fresh)m.flush();
 const mk=(id,n,type,url,models)=>({providerId:id,providerName:n,config:{access:{type:'api-key',apiKey:'demo-key'},api:{type,baseUrl:url},personalModelIds:models}});
-const R=[mk('new-provider','Workstation','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider`,['Qwen4-35-A3B']),mk('minimax','MiniMax','anthropic-messages',`http://127.0.0.1:${port}/r/minimax`,['MiniMax-M3']),mk('new-provider-2','Qwen','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider-2`,['qwen4-max','qwen4-plus']),mk('new-provider-3','Homelab','openai-chat-completions','http://192.0.2.4:8092/v1',['big-model']),mk('openai','OpenAI','openai-responses',`http://127.0.0.1:${port}/r/openai`,['gpt-6-luna','gpt-6-sol'])];
+const R=[mk('new-provider','Workstation','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider`,['Qwen4-35-A3B']),mk('minimax','MiniMax','anthropic-messages',`http://127.0.0.1:${port}/r/minimax`,['MiniMax-M3']),mk('new-provider-2','Qwen','openai-chat-completions',`http://127.0.0.1:${port}/r/new-provider-2`,['qwen4-max','qwen4-plus']),mk('new-provider-3','Homelab','openai-chat-completions','http://127.0.0.1:9/v1',['big-model']),mk('openai','OpenAI','openai-responses',`http://127.0.0.1:${port}/r/openai`,['gpt-6-luna','gpt-6-sol'])];
 if(fresh)for(const rule of R)if(rule.config.api.baseUrl?.includes(`:${port}/`))rule.config.api.baseUrl='http://127.0.0.1:9/v1';
 writeFileSync(S+'/.zcode/v2/provider_config.json',JSON.stringify({config:{providerConfigRules:{providerRules:R},modelConfigRules:{providerModelRules:[]},providerOrder:R.map(p=>p.providerId)}}));
 if(!fresh)writeFileSync(S+'/routes.json',JSON.stringify({'new-provider':'http://127.0.0.1:9/v1',minimax:'http://127.0.0.1:9/anthropic','new-provider-2':'http://127.0.0.1:9/v1',openai:'http://127.0.0.1:9/v1'}));
@@ -51,7 +51,7 @@ const w=n=>({js:async x=>{const t=await (await fetch(`${D}/${n}`,{method:'POST',
 const tray=w('tray'),main=w('main');await fetch(D+'/tray/show');
 const log=(n,ok,x='')=>{if(!ok)process.exitCode=1;console.log(ok?'PASS':'FAIL',n,x)};
 // Waits for the button like a person would: it can still be on its way, or greyed out while the last change is saved.
-const click=async(w,label)=>Boolean((await until(()=>w.js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.innerText).trim().startsWith(${JSON.stringify(label)}));if(!b||b.disabled)return false;b.click();return true})()`),5000))[0]);
+const click=async(w,label)=>Boolean((await until(()=>w.js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.innerText).trim().startsWith(${JSON.stringify(label)}));if(!b||b.disabled||b.ariaDisabled==='true')return false;b.click();return true})()`),5000))[0]);
 const text=w=>w.js('document.body.innerText');
 // Pressed once: a second press that arrives late would lead the window away from the page a test has gone to.
 const openDashboard = async () => {

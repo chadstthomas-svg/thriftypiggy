@@ -7,6 +7,7 @@ const integer = (min, max) => value => Number.isInteger(value) && value >= min &
 const idList = value => Array.isArray(value) && value.length <= 200 && value.every(id => typeof id === 'string' && id.length <= 200);
 const startOf = integer(20000, 1000000);
 const starts = value => value !== null && typeof value === 'object' && !Array.isArray(value) && idList(Object.keys(value)) && Object.values(value).every(startOf);
+const names = value => value !== null && typeof value === 'object' && !Array.isArray(value) && idList(Object.keys(value)) && idList(Object.values(value));
 const RULES = {
   compactionEnabled: value => typeof value === 'boolean',
   triggerTokens: startOf,
@@ -27,7 +28,9 @@ const RULES = {
   bypassProviders: idList,
   // Start points set by hand, for "provider|model" or for a whole provider; every other model gets one worked out for it.
   modelStarts: starts,
-  providerStarts: starts
+  providerStarts: starts,
+  // For a model of a plan or of the user's own, "provider|model": the public model whose price says what it is worth.
+  priceAs: names
 };
 
 export const publicSettings = config => Object.fromEntries(Object.keys(RULES).map(key => [key, config[key]]));

@@ -79,7 +79,7 @@ export function TokenChart({ data }: { data: Overview }) {
                 style={{ left: `calc(48px + (100% - 48px) * ${(hot + 0.5) / series.length})`, top: -6, transform: hot < series.length / 2 ? "translateX(16px)" : "translateX(calc(-100% - 16px))" }}>
                 <p className="mb-1.5 font-semibold">{slotTitle(active, unit)}</p>
                 <dl className="m-0 grid gap-1">
-                  {([["Saved", num(active.saved)], ["Sent", num(active.sent)], ["Requests", num(active.requests)], ...(active.priced ? [["Est. cost", usd(active.paid)], ["Est. saving", usd(active.moneySaved)]] : [])] as [string, string][]).map(([k, v]) => <div key={k} className="flex justify-between gap-5"><dt className="opacity-70">{k}</dt><dd className="m-0 font-semibold">{v}</dd></div>)}
+                  {([["Saved", num(active.saved)], ["Sent", num(active.sent)], ["Requests", num(active.requests)], ...(active.priced ? [["Est. cost", usd(active.paid)], ["Est. saving", usd(active.moneySaved)]] : []), ...(active.valued ? [["Saving at list price", usd(active.worthSaved)]] : [])] as [string, string][]).map(([k, v]) => <div key={k} className="flex justify-between gap-5"><dt className="opacity-70">{k}</dt><dd className="m-0 font-semibold">{v}</dd></div>)}
                 </dl>
               </div>
             )}

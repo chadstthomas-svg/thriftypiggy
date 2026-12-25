@@ -10,6 +10,6 @@ ThriftyPiggy runs on your PC. There is no account, no tracking and no crash repo
 | A request for the price list | To openrouter.ai, and to models.dev when needed | Once a day; it says nothing about you or your use |
 | A question for the newest version | To GitHub | Once a day |
 
-What stays on your PC, in `%LOCALAPPDATA%\Programs\ThriftyPiggy`: your ScaleDown key as plain text in `.env`, usage counts and costs, provider names and addresses, settings, logs without chat text, and shrunk chats, encrypted for your Windows account and deleted after 7 days without use. Removing the app leaves these files; delete the folder to be rid of them.
+What stays on your PC, in `%LOCALAPPDATA%\Programs\ThriftyPiggy`: your ScaleDown key as plain text in `.env`, usage counts and costs, provider names and addresses, settings, logs without chat text, and shrunk chats, encrypted for your Windows account and deleted after 7 days without use. The last request of up to three chats stays in the running app's memory for 15 minutes and is never written to disk. Removing the app leaves these files; delete the folder to be rid of them.
 
 What providers and ScaleDown do with the text they get is up to their own terms.

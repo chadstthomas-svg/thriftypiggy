@@ -4,30 +4,63 @@ import { createPriceList } from './price-list.mjs';
 const BUNDLED = createPriceList();
 const PRIVATE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[::1\]|\[f[cd])|\.(local|lan|internal|ts\.net)$/;
 
-/** 'own' for a private address, 'plan' for a flat subscription, otherwise 'list'. */
-export function billing(baseUrl) {
+/** 'own' for a private address, 'plan' for a flat subscription, otherwise 'list'. `plan` is for those whose address does not say so. */
+export function billing(baseUrl, plan = false) {
   let url;
   try { url = new URL(baseUrl); } catch { return 'list'; }
   if (PRIVATE.test(url.hostname) || !/[.:]/.test(url.hostname)) return 'own';
-  return /(^|\.)(chatgpt\.com$|token-plan|coding)|\/(coding|backend-api)(\/|$)/.test(url.hostname + url.pathname) ? 'plan' : 'list';
+  return plan || /(^|\.)(chatgpt\.com$|token-plan|coding)|\/(coding|backend-api)(\/|$)/.test(url.hostname + url.pathname) ? 'plan' : 'list';
+}
+
+/**
+ * MiniMax has its plan and pay by use at the same address, and only the beginning of the key tells them apart: true for the
+ * plan, false for pay by use, null for any other key.
+ */
+export function planKey(headers) {
+  const [, kind] = /^(?:Bearer\s+)?sk-(cp|api)-/i.exec(headers['x-api-key'] ?? headers.authorization ?? '') ?? [];
+  return kind ? kind.toLowerCase() === 'cp' : null;
 }
 
 const at = (tiers, input) => tiers.findLast((tier, index) => index === 0 || input > tier[4]);
 const sum = ([fresh, read, write, reply], { input, cached, written, output }) => ((input - cached - written) * fresh + cached * read + written * write + output * reply) / 1e6;
 
-/** What a request cost, and what it would have cost with the saved tokens in it. Null when there is no price. */
-export function priceRequest({ baseUrl, model, usage, before = 0, after = before, prices = BUNDLED }) {
-  if (!baseUrl || !model || !usage?.input || billing(baseUrl) !== 'list') return null;
-  const found = prices.find(baseUrl, model);
-  if (!found) return null;
-  const { tiers, source } = found;
-  const input = usage.input;
+/**
+ * The tokens of a request as it went out, and as it would have with the saved tokens in it. The longer request is assumed to
+ * have hit the provider's cache just as often. `hadCache` is the share that came from there just before a shrink, for the
+ * request with which that cache starts over.
+ */
+export function tokensOf({ usage, before = 0, after = before, hadCache = 0 }) {
+  const { input, output } = usage;
   const cached = Math.min(usage.cached, input);
   const written = Math.min(usage.written ?? 0, input - cached);
-  const rates = at(tiers, input);
-  const paid = sum(rates, { input, cached, written, output: usage.output });
-  // The longer request is assumed to have hit the provider's cache just as often.
   const total = input + Math.max(0, before - after);
-  const full = sum(at(tiers, total), { input: total, cached: cached * total / input, written: written * total / input, output: usage.output });
-  return { source, paid, full, reply: usage.output * rates[3] / 1e6, cacheCut: sum(rates, { input, cached: 0, written: 0, output: usage.output }) - paid };
+  const fromCache = total * Math.max(cached / input, hadCache);
+  return { sent: { input, cached, written, output }, full: { input: total, cached: fromCache, written: Math.min(written * total / input, total - fromCache), output } };
+}
+
+/**
+ * What a request cost, and what it would have cost with the saved tokens in it. Null when there is no price. Plans and own
+ * hardware charge nothing per token, so what is given there is not a cost but a worth: the public price of the same model, or
+ * of the one named in `as`.
+ */
+export function priceRequest({ baseUrl, model, plan = false, as = null, prices = BUNDLED, ...request }) {
+  if (!baseUrl || !model || !request.usage?.input) return null;
+  const paidFor = billing(baseUrl, plan) === 'list';
+  const found = prices.find(baseUrl, model, paidFor ? {} : { as, loosely: true });
+  if (!found) return null;
+  const { tiers, source, id } = found;
+  const { sent, full } = tokensOf(request);
+  const rates = at(tiers, sent.input);
+  const [now, inFull] = [sum(rates, sent), sum(at(tiers, full.input), full)];
+  if (!paidFor) return { source, as: id, worth: now, worthFull: inFull };
+  return { source, paid: now, full: inFull, reply: sent.output * rates[3] / 1e6, cacheCut: sum(rates, { ...sent, cached: 0, written: 0 }) - now };
+}
+
+/** The same worth for many requests to one model together. Null where every token is paid for, or without a price. */
+export function worthOf({ baseUrl, model, plan = false, as = null, prices = BUNDLED, requests, sent, full }) {
+  const found = baseUrl && billing(baseUrl, plan) !== 'list' ? prices.find(baseUrl, model, { as, loosely: true }) : null;
+  if (!found) return null;
+  // Long requests can have a price of their own. Which one counts here goes by the average length.
+  const [worth, worthFull] = [sent, full].map(tokens => sum(at(found.tiers, tokens.input / requests), tokens));
+  return { worth, worthFull };
 }
