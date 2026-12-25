@@ -25,17 +25,37 @@ const at = (tiers, input) => tiers.findLast((tier, index) => index === 0 || inpu
 const sum = ([fresh, read, write, reply], { input, cached, written, output }) => ((input - cached - written) * fresh + cached * read + written * write + output * reply) / 1e6;
 
 /**
- * The tokens of a request as it went out, and as it would have with the saved tokens in it. The longer request is assumed to
- * have hit the provider's cache just as often. `hadCache` is the share that came from there just before a shrink, for the
- * request with which that cache starts over.
+ * A request with its sizes in the provider's own count. Until the reply the gateway can only estimate them, and for the same
+ * text providers count up to half as many tokens again. So all of them are converted at the rate this request shows.
  */
-export function tokensOf({ usage, before = 0, after = before, hadCache = 0 }) {
+export function asCounted(request) {
+  const { usage, before, after, parts, start } = request;
+  if (!usage?.input || !after) return request;
+  const rate = usage.input / after;
+  const count = size => Math.round(size * rate);
+  return {
+    ...request, rate, before: count(before), after: usage.input, ...(start ? { start: count(start) } : {}),
+    ...(parts ? { parts: { ...Object.fromEntries(Object.entries(parts).map(([part, size]) => [part, count(size)])), toolCount: parts.toolCount } } : {})
+  };
+}
+
+/**
+ * The tokens of a request as it went out, and as it would have with the left-out text in it. A provider that still has a chat
+ * in its cache reads only what is new in it. The left-out text stood where the shrunk part is now, so it would have come from
+ * the cache as far as the request itself did up to there. `hadCache` is the share of the chat in full that was in the cache
+ * just before a shrink, for the request with which that cache starts over.
+ */
+export function tokensOf(request) {
+  const { usage, before = 0, after = before, parts, hadCache = 0 } = asCounted(request);
   const { input, output } = usage;
   const cached = Math.min(usage.cached, input);
   const written = Math.min(usage.written ?? 0, input - cached);
-  const total = input + Math.max(0, before - after);
-  const fromCache = total * Math.max(cached / input, hadCache);
-  return { sent: { input, cached, written, output }, full: { input: total, cached: fromCache, written: Math.min(written * total / input, total - fromCache), output } };
+  const left = Math.max(0, before - after);
+  const { system = 0, tools = 0, shrunk = 0 } = parts ?? {};
+  const upToThere = shrunk ? system + tools + shrunk : input / 2;
+  const fromCache = Math.max(cached + left * Math.min(1, cached / upToThere), (input + left) * hadCache);
+  const fresh = input + left - fromCache;
+  return { sent: { input, cached, written, output }, full: { input: input + left, cached: fromCache, written: written && fresh * written / (input - cached), output } };
 }
 
 /**

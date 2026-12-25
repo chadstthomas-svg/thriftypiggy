@@ -30,7 +30,8 @@ static class Program
 
 sealed class TrayApp : ApplicationContext
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    // The tests switch this on and off. Theirs is a key Windows never reads, so what really starts at sign-in stays the owner's choice.
+    static readonly string RunKey = WebWindow.Unseen ? @"Software\ThriftyPiggy\Test" : @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "ThriftyPiggy";
     readonly Gateway gateway;
     readonly NotifyIcon tray;

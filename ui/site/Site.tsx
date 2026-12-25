@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, Download, ExternalLink, Moon, RotateCcw, Sun } from "lucide-react";
 import { PRICES, PRICES_FROM } from "../../prices.mjs";
-import { compact, num, usd, useLook } from "../src/api";
+import { compact, num, price, usd, useLook } from "../src/api";
 import { Count, InfoDot } from "../src/corbel";
 import { MODELS } from "./models.mjs";
 import { simulate } from "./simulate.mjs";
@@ -62,7 +62,7 @@ function Simulator() {
               </select>
               <ChevronDown size={16} className="cb-muted pointer-events-none absolute right-3.5 top-3" aria-hidden="true" />
             </span>
-            <p className="cb-faint text-xs">{usd(tiers[0]![0]!)} per million new tokens, {usd(tiers[0]![1]!)} for repeated ones, {usd(tiers[0]![3]!)} for replies</p>
+            <p className="cb-faint text-xs">{price(tiers[0]![0]!)} per million new tokens, {price(tiers[0]![1]!)} for repeated ones, {price(tiers[0]![3]!)} for replies</p>
           </fieldset>
           <Slider label="Requests in a chat" value={requests} show={num(requests)} min={10} max={300} step={10} onChange={setRequests} note="Every message you send is a request, and so is every tool call an AI app makes on its own." />
           <Slider label="New tokens per request" value={added} show={num(added)} min={500} max={5000} step={250} onChange={setAdded} note="Your message, the reply, and what tools returned, such as a file or test output." />
