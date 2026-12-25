@@ -3,17 +3,17 @@
 
 const at = (tiers, input) => tiers.findLast((tier, index) => index === 0 || input > tier[4]);
 
-/** Where the app starts to shrink a model's chats by itself, and how much of the recent part it leaves alone. */
-export function planFor(tiers, start) {
-  const automatic = tiers[0][0] >= 0.75 ? 80000 : 150000;
-  const from = start ?? automatic;
-  return { automatic, start: from, keep: from >= 150000 ? 40000 : Math.min(40000, Math.round(from * 3 / 8)) };
-}
+const [START, KEEP] = [100000, 20000];
+/** Where the app starts to shrink chats by itself, and how much of the recent part it leaves alone. */
+export const planFor = (start = START) => ({ automatic: START, start, keep: start >= START ? KEEP : Math.min(KEEP, Math.round(start * 3 / 8)) });
 
 /** The part of new messages that is conversation. The gateway quotes it word for word; the rest is tool output. */
 const TALK = 0.1;
 const QUOTED = 10000;
 const SUMMARY = 4000;
+/** ScaleDown gets a long text in pieces of this size and writes a summary of each. */
+const PIECE = 20000;
+const summaryOf = tokens => Math.min(tokens / 3, SUMMARY * Math.ceil(tokens / PIECE));
 /** The list of actions and the single lines that are kept word for word in every shrink. */
 const LISTED = 1500;
 /** A shrink runs in the background, so the next few requests still go out whole. */
@@ -43,8 +43,8 @@ export function chat({ requests, added, fixed, start, keep }) {
     let source = gone * (1 - TALK);
     read += source;
     let condensed = source * 0.5;
-    if (merge) { condensed = Math.min(SUMMARY, condensed); read += parts.reduce((sum, part) => sum + part[1], 0); }
-    else if (fixed + keep + size(parts) + quoted + condensed > from * 0.8 && condensed > SUMMARY) { read += condensed; condensed = SUMMARY; }
+    if (merge) { const before = parts.reduce((sum, part) => sum + part[1], 0); condensed = summaryOf(before + source); read += before; }
+    else if (fixed + keep + size(parts) + quoted + condensed > from * 0.8 && condensed > SUMMARY) { read += condensed; condensed = summaryOf(condensed); }
     next = { at: i + 1 + LATER, gone, parts: [...(merge ? [] : parts), [quoted, condensed + LISTED]] };
   }
   return { steps, read, from };
@@ -52,7 +52,7 @@ export function chat({ requests, added, fixed, start, keep }) {
 
 /** What one chat costs in dollars. `hit` is the share of repeated text the provider still has in its cache. */
 export function simulate({ tiers, start, requests, added, fixed, reply, hit }) {
-  const plan = planFor(tiers, start);
+  const plan = planFor(start ?? undefined);
   const { steps, read, from } = chat({ requests, added, fixed, ...plan });
   const cost = (input, repeated) => {
     const rates = at(tiers, input);

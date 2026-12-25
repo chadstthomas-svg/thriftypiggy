@@ -45,10 +45,10 @@ Your AI apps can stay open. The old gateway hands its port to the new one and fi
 <img src="assets/app-overview.jpg" alt="The Overview page: tokens saved, requests, prompt cache hits, chats shrunk, and a chart of tokens saved and sent per day. The figures are made up.">
 
 - **Tray icon:** click for the last 24 hours, recent requests and the main switch; right-click for the menu. The icon turns grey when the gateway is stopped. The app restarts a stopped or stuck gateway by itself.
-- **Overview:** tokens saved, provider-reported cache hits, usage by hour or day, and usage by provider. Point at a card or a provider for a preview with its cost, a small chart and details; point at a bar to see that hour or day. Rows in Activity and names in Providers have one too, with what filled the request: system prompt, tools, shrunk history, earlier and recent messages.
-- **Activity:** the last 500 events, with problems picked out. **Shrunk chats** shows the text a model gets instead of the older part of a chat.
+- **Overview:** tokens saved, provider-reported cache hits, usage by hour or day and by provider, what you saved on average, and which providers you saved the most on, in dollars and tokens. Point at a card or a provider for a preview with its cost, a small chart and details; point at a bar to see that hour or day. Rows in Activity and names in Providers have one too, with what filled the request: system prompt, tools, shrunk history, earlier and recent messages.
+- **Activity:** the last 500 events, with problems picked out. ZCode says what it needs a request for, so those for a helper agent, its memory, a web page or a chat's title are marked. Point at a request to see its cost: green when it was cheaper than the chat in full, red when it was not or when a long chat went out in full. **Shrunk chats** shows the text a model gets instead of the older part of a chat.
 - **Apps:** the AI apps found on this PC, each with a switch for shrinking long chats and one for the document tool. **Put everything back** disconnects all of them at once and takes the tool out again; removing the app in Windows does the same first.
-- **Providers:** add, edit, test and route ZCode's providers. Providers you add in ZCode later are routed by themselves once ZCode is connected. Ones you switch off stay off. Logos are read from the ZCode on this PC and are not part of this project. **Shrink long chats** can be turned off per provider, so nothing from it goes to ScaleDown. Below it is the point where chats start to shrink. It is worked out for each model, and **Change** overrules it for the one you pick.
+- **Providers:** add, edit, test and route ZCode's providers. Providers you add in ZCode later are routed by themselves once ZCode is connected. Ones you switch off stay off. Logos are read from the ZCode on this PC and are not part of this project. **Shrink long chats** can be turned off per provider, so nothing from it goes to ScaleDown. Below it is the point where chats start to shrink. It is worked out for each model, and **Change** overrules it for the one you pick. Plans and your own machines also show which public model their tokens are valued like; **Change** picks another.
 - **Documents:** drop a file to see and copy its text, and choose whether ScaleDown may shorten long documents.
 - **Settings:** when and how much to shrink, ScaleDown key, theme, start with Windows, restart. **Check for problems** looks at the gateway, the key, the document reader, every connected app and its last request, and offers a fix next to each problem. Its report for a bug report has no chats, keys, addresses or names of your own, and you see all of it before you copy it.
 
@@ -60,7 +60,9 @@ Closing the window leaves it in the tray. Quitting leaves the gateway running, b
 
 Saved tokens are estimates from request size, about four characters to a token. Cache hits come from the providers' own usage reports. Neither is a bill.
 
-Costs are estimates too. Prices come once a day from [OpenRouter's public list](https://openrouter.ai/api/v1/models), then [models.dev](https://models.dev) for a model it lacks or when it cannot be reached, then a models.dev copy in `prices.mjs` when offline (`node tools/update-prices.mjs` renews it). They can differ from what a provider bills you. "Without shrinking" assumes the longer requests would have hit the provider's cache just as often, and uses the higher price some models have for very long requests. Your own servers and flat plans have no price per token, so they are left out. ScaleDown's own charge is not included.
+Costs are estimates too. For requests that go straight to a model's maker, prices come once a day from [models.dev](https://models.dev), which follows the makers' own lists. For the rest they come from [OpenRouter's public list](https://openrouter.ai/api/v1/models), then from models.dev for a model it lacks or when it cannot be reached. Offline, a models.dev copy in `prices.mjs` is used (`node tools/update-prices.mjs` renews it). They can differ from what a provider bills you. "Without shrinking" assumes the longer requests would have hit the provider's cache just as often, or, for the first request after a shrink, as often as just before it. It uses the higher price some models have for very long requests. ScaleDown's own charge is not included.
+
+Flat plans and your own machines charge nothing per token. What they save is shown in dollars as well, marked "at list price" and kept apart from money you paid: it is what the same tokens cost where the same model is sold. A model nobody sells shows tokens only, until you pick a similar one under **Providers**. MiniMax has its plan and pay by use at the same address, so there the beginning of the key decides (`sk-cp-` is the plan).
 
 ## Documents, scans and pictures
 
@@ -109,20 +111,29 @@ Links and macros in documents are never opened. Old `.doc`, `.xls` and `.ppt` fi
 
 ### Where shrinking starts
 
-Each model gets its own point: the lowest of the usual one from Settings (150k), 80k for large models (from $0.75 per million input tokens), 70% of what the model takes, and, for your own machines, what they read in 150 seconds. Large models start sooner because every token sent again costs more there. Long waits are no fun and ZCode gives up on silent ones, so a slow machine starts sooner. Chats that start sooner also keep a smaller recent part: a quarter of the start point for slow and small models, three eighths for the others. Tools cannot shrink, so a chat with very many of them starts a little later instead of shrinking every few turns.
+Each model gets its own point: the lowest of the usual one from Settings (100k), 70% of what the model takes, and, for your own machines, what they read in 150 seconds. Long waits are no fun and ZCode gives up on silent ones, so a slow machine starts sooner. Chats that start sooner also keep a smaller recent part: a quarter of the start point for slow and small models, three eighths where you moved the point yourself. Tools cannot shrink, so a chat with very many of them starts a little later instead of shrinking every few turns.
 
 `limits.mjs` learns the numbers from use and keeps them in `data/limits.json`: the limit from OpenRouter's list, from the model list of your own machine (asked once a day with the request's own sign-in), or from the provider's own refusal; the reading speed from requests that were mostly new; and how many tokens the provider counts for each one the gateway estimates.
 
+### ZCode's memory
+
+After a finished turn ZCode sends the chat once more to note down what is worth remembering. That request has other tools than the chat (often all of them) and no thinking, so the provider finds nothing of it in its cache and reads everything at the full price. `side-requests.mjs` sends it as the chat's last request plus what is new at its end, with the chat's tools and thinking, so nearly all of it comes from the cache. A machine of your own does not have to read the chat again either. The tools left out are ones ZCode refuses in these requests anyway.
+
+For this the last answered request of up to three chats stays in memory for 15 minutes, never on disk. If the messages or instructions differ from the chat's, or the provider refuses the request, it goes out the way ZCode wrote it. `gateway.log` says why.
+
 ### What a checkpoint contains
 
-- A shrunk chat is recognised again when its app changes a few messages in it. ZCode does that when it switches its tool search off or on. Messages that are new in the shrunk part are kept, and if a tool result there is unknown the chat is sent in full.
-- Kept exactly: system messages, everything up to the first reply, the most recent ~40k tokens (less where shrinking starts sooner), and tool calls together with their results.
-- Quoted word for word: user and assistant messages up to 2,000 characters each (40,000 in total, newest first).
-- Condensed by ScaleDown: older tool traffic and longer messages. Output that `compress` makes less than 30% smaller, such as plain logs, is summarized.
-- Kept word for word even if ScaleDown drops them: the list of tool calls, single lines that differ from the repetitive output around them, such as the one error in a long log, and tool results of up to 400 characters (12,000 characters in total, 4,000 of them for results).
+- A shrunk chat stays shrunk when you change its model, also to a provider with another API: it is recognised by its tool calls, words and pictures, not by how or where they are written down. The same goes for when its app changes a few messages in it, which ZCode does when it switches its tool search off or on. Messages that are new in the shrunk part are kept, and if a tool result there is unknown the chat is sent in full.
+- Kept exactly: system messages, everything up to the first reply, the most recent ~20k tokens (less where shrinking starts sooner), and tool calls together with their results.
+- Quoted word for word: messages up to 2,000 characters each, 40,000 in total. What you wrote goes first, then the replies, then notices from your app; the newest first within each. Of an app's routine reminders only the newest stays.
+- Condensed by ScaleDown: older tool traffic and longer messages. Output that `compress` makes less than 30% smaller, such as plain logs, is summarized. A summary that mostly repeats itself or its instruction, or that is cut off, is asked for once more, then left to `compress`.
+- Every file the chat read or changed, listed once by folder (4,000 characters). The app makes this list itself.
+- Kept word for word even if ScaleDown drops them: the list of all other tool calls, single lines that differ from the repetitive output around them, such as the one error in a long log, and tool results of up to 400 characters (8,000 characters in total, 4,000 of them for results).
 - Tools: Codex sends its tool list inside the chat, and Claude Code loads tools when it needs them. Both stay available after a shrink.
 
 A checkpoint is reused unchanged until the conversation outgrows the trigger again. That matters: providers discount a prompt whose beginning is identical to last time, and rewriting history every turn would lose that discount. A checkpoint that would still fill 80% of the trigger is condensed further before it is used, so a very long chat loses the cache once instead of twice.
+
+OpenAI looks for text it knows only at certain points, and after a shrink none of the usual ones is left. So the gateway marks three more: the last message before the shrunk parts and the newest two of those. They then stay in the cache through the next shrink. A mark costs nothing. If a model refuses them, the request goes out again without, and that model gets none for a week.
 
 Checkpoints survive restarts. They are stored encrypted in `data/chats/` (AES-256-GCM), with a key that is locked to your Windows account, and deleted after 7 days without use. Started without the app, the gateway keeps them in memory only.
 
@@ -132,8 +143,8 @@ The app's Settings page covers the main ones and wins over `.env`. For the rest,
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `SCALEDOWN_TRIGGER_TOKENS` | `150000` | Replaying real ZCode sessions, this gave most of the saving with a third of the compactions a 64k trigger needs. |
-| `SCALEDOWN_PRESERVE_TOKENS` | `40000` | Recent history that is always sent verbatim. |
+| `SCALEDOWN_TRIGGER_TOKENS` | `100000` | In replays of recorded ZCode chats at the prices of three OpenAI models, a long one (256 requests) cost 15 to 20% less than from `150000`, and a short one (99 requests) 6 to 12% more. |
+| `SCALEDOWN_PRESERVE_TOKENS` | `20000` | Recent history that is always sent verbatim. In the same replays one of 92 edits lost the text it needed; with less, more did. |
 | `SCALEDOWN_WAIT_MS` | `240000` | Longest a chat that is too big for its model waits to be shrunk. |
 | `SCALEDOWN_MIN_ARCHIVE_TOKENS` | `20000` | Smaller spans are not worth a cache rebuild. |
 | `SCALEDOWN_COMPRESS_RATE` | `0.5` | Fraction removed. On agent transcripts `0.5` kept 24 of 24 planted facts, `0.7` kept 19, `0.8` kept 14 and `auto` kept 3. |
@@ -173,7 +184,8 @@ npm run test:app                                # drive the real app against mad
 npm run test:setup                              # install, update, roll back and remove in a scratch folder
 npm run build:site                              # the web page with the savings simulator, in ui/site-dist
 node tools/media/make.mjs                       # its picture and film, and the picture of the app above
-node --env-file=.env verify-journey.mjs         # live session: provider cache across a shrink and a restart
+node --env-file=.env verify-journey.mjs         # live session: provider cache across two shrinks and a restart, and ZCode's memory
+node verify-cache.mjs                           # what the providers' caches do when a chat's end or thinking level changes
 node configure-zcode.mjs --dry-run              # show which providers would be routed
 node configure-zcode.mjs                        # route them (backup in ~/.zcode/backup)
 node configure-zcode.mjs --restore              # put the original addresses back
@@ -188,7 +200,7 @@ node --env-file=.env verify-apps.mjs            # live: the real Codex, Claude C
 
 | Where | What |
 | --- | --- |
-| `server.mjs`, `shim.mjs`, `compactor.mjs`, `chat-store.mjs`, `scaledown.mjs`, `routing.mjs` | The gateway |
+| `server.mjs`, `shim.mjs`, `compactor.mjs`, `recognise.mjs`, `chat-store.mjs`, `scaledown.mjs`, `routing.mjs` | The gateway |
 | `provider-sync.mjs`, `logos.mjs`, `alerts.mjs` | New providers, their logos, and notices |
 | `limits.mjs` | What each model takes, how fast your machines read, and where shrinking starts |
 | `connections/`, `port.mjs` | Finding, connecting and disconnecting AI apps, and editing their settings files safely |

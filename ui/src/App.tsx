@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Activity as ActivityIcon, AppWindow, Check, CircleAlert, FileText, FolderOpen, Info, LayoutGrid, Moon, Pencil, Plug, Plus, RotateCw, Search, Settings as SettingsIcon, Sun, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { TokenChart, UsageHeat } from "./charts";
@@ -6,10 +6,11 @@ import { AppsView } from "./apps";
 import { ShrunkChats } from "./chats";
 import { CheckCard } from "./checkup";
 import { DocumentsView } from "./documents";
+import { SavingsCard } from "./savings";
 import { Welcome } from "./welcome";
 import { BACK, Count, EXPO, Field, Gauge, Land, MiniRing, PillTabs, RiseTitle, Row, Segmented, SetCard, Switch } from "./corbel";
 import { ActivityPreview, CachePreview, HoverCard, ProviderPreview, RequestsPreview, SavedPreview, ShrunkPreview, SpendPreview } from "./preview";
-import { ago, api, compact, isNative, isProblem, num, pct, seconds, tellApp, useLive, useLook, useNative, type ActivityEvent, type AppNotice, type GatewayInfo, type GatewaySettings, type OtherRoute, type Overview, type Palette, type Provider, type Range, type TestResult, type ThemeChoice } from "./api";
+import { ago, api, compact, isNative, isProblem, moneyOf, num, pct, seconds, tellApp, usd, useLive, useLook, useNative, type ActivityEvent, type AppNotice, type GatewayInfo, type GatewaySettings, type OtherRoute, type Overview, type Palette, type Provider, type PublicModel, type Range, type TestResult, type ThemeChoice, type Totals } from "./api";
 
 type View = "overview" | "activity" | "apps" | "providers" | "documents" | "settings";
 const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
@@ -57,6 +58,8 @@ function Tile({ i, tone, label, preview, value, format, foot, children }: { i: n
   );
 }
 
+const savedMoney = (v: Totals) => { const money = moneyOf(v); return money && v.saved > 0 ? ` · ${usd(money.saved)}${money.listed ? " at list price" : ""}` : ""; };
+
 function OverviewView({ range, setRange, data, names, go }: { range: Range; setRange: (r: Range) => void; data: Overview | null; names: Record<string, string>; go: (v: View) => void }) {
   if (!data) return <div className="cb-pane h-[420px] animate-pulse" aria-label="Loading" />;
   const { totals: t, previous: p } = data;
@@ -92,13 +95,14 @@ function OverviewView({ range, setRange, data, names, go }: { range: Range; setR
           </Land>
           <Land i={2} className="cb-pane col-span-12 p-5 @[1000px]:col-span-8" label="Input tokens"><TokenChart data={data} /></Land>
           <Land i={3} className="cb-pane col-span-12 p-5 @[1000px]:col-span-7" label="When you use it"><UsageHeat heat={data.heat} /></Land>
-          <Land i={4} className="cb-pane col-span-12 p-5 @[1000px]:col-span-5" label="By provider">
+          <Land i={4} className="cb-pane col-span-12 p-5 @[1000px]:col-span-5" label="Savings leaderboard"><SavingsCard data={data} names={names} period={`Last ${label}`} /></Land>
+          <Land i={5} className="cb-pane col-span-12 p-5" label="By provider">
             <header className="mb-3 flex min-h-8 items-center"><h2 className="text-[15px] font-semibold">By provider</h2><button type="button" onClick={() => go("providers")} className="cb-muted ml-auto text-[12.5px] font-semibold underline decoration-[var(--cb-line-2)] underline-offset-[3px]">Manage</button></header>
             {providers.length === 0 && <p className="cb-faint py-8 text-center text-[13px]">No requests in this period yet.</p>}
             <ul className="m-0 grid list-none gap-1.5 p-0">
               {providers.map(([id, v]) => (
                 <li key={id}><HoverCard side="top" content={<ProviderPreview id={id} name={names[id] ?? id} usage={v} unit={data.unit} billing={v.billing} period={`Last ${label}`} />}><div tabIndex={0} className="cb-peek-row -mx-2 grid cursor-default gap-1.5 rounded-xl px-2 py-1">
-                  <div className="flex items-center justify-between gap-3 text-[13px]"><span className="flex min-w-0 items-center gap-2"><Logo id={id} size={20} /><b className="truncate font-semibold">{names[id] ?? id}</b></span><span className="cb-faint whitespace-nowrap text-xs">{num(v.requests)} requests · {compact(v.after)} sent · {compact(v.saved)} saved</span></div>
+                  <div className="flex items-center justify-between gap-3 text-[13px]"><span className="flex min-w-0 items-center gap-2"><Logo id={id} size={20} /><b className="truncate font-semibold">{names[id] ?? id}</b></span><span className="cb-faint whitespace-nowrap text-xs">{num(v.requests)} requests · {compact(v.after)} sent · {compact(v.saved)} saved{savedMoney(v)}</span></div>
                   <div className="flex h-2.5 gap-[2px]" aria-hidden="true">
                     <motion.span className="rounded-l-[2px] rounded-r-[4px]" style={{ background: "var(--sd-sent)" }} initial={{ width: 0 }} animate={{ width: `${(v.after / top) * 100}%` }} transition={{ duration: 0.9, ease: EXPO }} />
                     {v.saved > 0 && <motion.span className="rounded-r-[4px]" style={{ background: "var(--sd-saved)" }} initial={{ width: 0 }} animate={{ width: `${(v.saved / top) * 100}%` }} transition={{ duration: 0.9, ease: EXPO }} />}
@@ -123,6 +127,9 @@ export const eventText = (e: ActivityEvent) => {
   if ((e.status ?? 0) >= 400) return e.status === 429 ? "Provider limit reached (429)" : e.status === 401 ? "Provider rejected the key (401)" : `Provider returned an error (${e.status})`;
   return e.read ? `Answered, with ${e.read === 1 ? "a picture or file" : `${e.read} pictures or files`} sent as text` : "Answered";
 };
+/** Requests beside the chat itself. */
+const PURPOSES: Partial<Record<NonNullable<ActivityEvent["purpose"]>, string>> = { helper: "For a helper agent", memory: "For ZCode's memory", page: "To read a web page", title: "For the chat's title" };
+const purposeOf = (e: ActivityEvent) => (e.purpose && PURPOSES[e.purpose]) || "";
 type Tab = "all" | "saved" | "problems" | "chats";
 function ActivityView({ names, others, toast }: { names: Record<string, string>; others: OtherRoute[]; toast: Toast }) {
   const { data, error } = useLive<{ events: ActivityEvent[] }>("activity");
@@ -130,14 +137,14 @@ function ActivityView({ names, others, toast }: { names: Record<string, string>;
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(60);
   const events = data?.events ?? [];
-  const is = { all: () => true, saved: (e: ActivityEvent) => Boolean(e.compacted) || e.kind === "compaction", problems: isProblem, chats: () => false };
+  const is = { all: () => true, saved: (e: ActivityEvent) => (e.before ?? 0) > (e.after ?? 0) || e.kind === "compaction", problems: isProblem, chats: () => false };
   const text = query.trim().toLowerCase();
-  const shown = events.filter((e) => is[tab](e) && (!text || `${names[e.provider] ?? ""} ${e.provider} ${e.model ?? ""}`.toLowerCase().includes(text)));
+  const shown = events.filter((e) => is[tab](e) && (!text || `${names[e.provider] ?? ""} ${e.provider} ${e.model ?? ""} ${purposeOf(e)}`.toLowerCase().includes(text)));
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2.5">
         <Segmented label="Show" items={[{ id: "all", label: "All" }, { id: "saved", label: "Saved tokens" }, { id: "problems", label: "Problems" }, { id: "chats", label: "Shrunk chats" }]} value={tab} onChange={setTab} counts={{ all: events.length, saved: events.filter(is.saved).length, problems: events.filter(isProblem).length }} />
-        {tab !== "chats" && <label className="relative ml-auto w-[240px] max-sm:w-full"><Search size={16} className="cb-faint absolute left-3.5 top-3" aria-hidden="true" /><span className="sr-only">Search by provider or model</span><input className="cb-input" style={{ paddingLeft: 38 }} placeholder="Provider or model" value={query} onChange={(e) => setQuery(e.target.value)} /></label>}
+        {tab !== "chats" && <label className="relative ml-auto w-[240px] max-sm:w-full"><Search size={16} className="cb-faint absolute left-3.5 top-3" aria-hidden="true" /><span className="sr-only">Search by provider, model or purpose</span><input className="cb-input" style={{ paddingLeft: 38 }} placeholder="Provider, model or purpose" value={query} onChange={(e) => setQuery(e.target.value)} /></label>}
       </div>
       {tab === "chats" ? <ShrunkChats names={names} toast={toast} /> : <>
       <div className="cb-pane cb-scroll overflow-x-auto">
@@ -152,8 +159,8 @@ function ActivityView({ names, others, toast }: { names: Record<string, string>;
                   onKeyDown={(event) => { const next = event.key === "ArrowDown" ? event.currentTarget.nextElementSibling : event.key === "ArrowUp" ? event.currentTarget.previousElementSibling : null; if (next) { event.preventDefault(); (next as HTMLElement).focus(); } }}>
                   <td className="cb-muted whitespace-nowrap px-3 py-2.5 pl-5" title={new Date(e.at).toLocaleString()}>{ago(e.at)}</td>
                   <td className="px-3"><span className="flex items-center gap-2.5"><Logo id={e.provider} /><span className="min-w-0"><b className="block font-semibold">{names[e.provider] ?? e.provider}</b><span className="cb-faint text-xs">{e.model}{others.length > 0 && !others.some((o) => o.id === e.provider) && `${e.model ? ", " : ""}in ZCode`}</span></span></span></td>
-                  <td className="px-3"><span className="inline-flex items-center gap-2">{bad ? <CircleAlert size={15} className="flex-none text-[var(--cb-down)]" aria-label="Problem" /> : e.error === "cancelled" ? <CircleAlert size={15} className="flex-none text-[var(--cb-warn)]" aria-hidden="true" /> : <Check size={15} className="flex-none text-[var(--cb-up)]" aria-hidden="true" />}<span>{eventText(e)}{e.reason && <span className="cb-faint block max-w-[420px] text-xs">{e.reason}</span>}</span></span></td>
-                  <td className="whitespace-nowrap px-3 text-right">{e.after ? <>{compact(e.after)}{e.compacted && saved > 0 && <span className="cb-delta ml-2" style={{ paddingLeft: 7 }}>{pct(saved / e.before!)} saved</span>}</> : "—"}</td>
+                  <td className="px-3"><span className="inline-flex items-center gap-2">{bad ? <CircleAlert size={15} className="flex-none text-[var(--cb-down)]" aria-label="Problem" /> : e.error === "cancelled" ? <CircleAlert size={15} className="flex-none text-[var(--cb-warn)]" aria-hidden="true" /> : <Check size={15} className="flex-none text-[var(--cb-up)]" aria-hidden="true" />}<span>{eventText(e)}{purposeOf(e) && <span className="cb-faint block text-xs">{purposeOf(e)}</span>}{e.reason && <span className="cb-faint block max-w-[420px] text-xs">{e.reason}</span>}</span></span></td>
+                  <td className="whitespace-nowrap px-3 text-right">{e.after ? <>{compact(e.after)}{saved > 0 && <span className="cb-delta ml-2" style={{ paddingLeft: 7 }}>{pct(saved / e.before!)} saved</span>}</> : "—"}</td>
                   <td className="px-3 text-right">{e.usage ? pct(e.usage.cached / e.usage.input) : "—"}</td>
                   <td className="cb-muted whitespace-nowrap px-3 pr-5 text-right">{e.ms === undefined ? "—" : seconds(e.ms)}</td>
                 </tr>
@@ -195,6 +202,11 @@ function ProviderCard({ p, i, problem, reload, onEdit, toast }: { p: Provider; i
     const { [p.id]: _all, ...providerStarts } = settings.providerStarts;
     await api("settings", "PUT", start === null ? { modelStarts: others, providerStarts } : { modelStarts: { ...others, [`${p.id}|${model}`]: start } });
   };
+  const setPrice = async (model: string, id: string | null) => {
+    const { settings } = await api<{ settings: GatewaySettings }>("settings");
+    const { [`${p.id}|${model}`]: _old, ...others } = settings.priceAs;
+    await api("settings", "PUT", { priceAs: id === null ? others : { ...others, [`${p.id}|${model}`]: id } });
+  };
   const failing = p.last && (p.last.error ? p.last.error !== "cancelled" : (p.last.status ?? 0) >= 400);
   const stopped = p.last?.error === "cancelled";
   return (
@@ -215,6 +227,7 @@ function ProviderCard({ p, i, problem, reload, onEdit, toast }: { p: Provider; i
       <Row title="Use the gateway" desc={p.viaGateway ? "Requests pass through this PC first" : "ZCode talks to this provider directly"}><Switch label={`Use the gateway for ${p.name}`} on={p.viaGateway} onChange={(on) => { if (!busy) void act(() => api(`providers/${encodeURIComponent(p.id)}/route`, "PUT", { on }), "Saved. If ZCode does not follow, restart it."); }} /></Row>
       <Row title="Shrink long chats" desc={p.compaction ? "Older tool output goes to ScaleDown" : "Nothing from this provider goes to ScaleDown"}><Switch label={`Shrink long chats for ${p.name}`} on={p.compaction} onChange={(on) => { if (!busy) void act(() => setShrink(on)); }} /></Row>
       {p.viaGateway && p.compaction && p.starts.length > 0 && <StartPoint p={p} busy={busy} onSet={(at, start) => act(() => setStart(at, start), start === null ? "Automatic again" : "Saved")} />}
+      {p.viaGateway && p.worth.length > 0 && <ListPrice p={p} busy={busy} onSet={(at, id) => act(() => setPrice(at, id), id === null ? "Automatic again" : "Saved")} />}
       <div className="mt-auto grid gap-2 border-t border-[var(--cb-line)] pt-4">
         <div className="flex gap-2">
           <select aria-label={`Model to test on ${p.name}`} className="cb-input min-w-0 flex-1" style={{ height: 34, fontSize: 12.5 }} value={model} onChange={(e) => { setModel(e.target.value); setResult(null); }}>{p.models.map((m) => <option key={m}>{m}</option>)}</select>
@@ -230,7 +243,6 @@ const WHY: Record<Provider["shrink"]["why"], (plan: Provider["shrink"]) => strin
   default: () => "Automatic: the usual point from Settings",
   window: (plan) => `Automatic: the model takes ${compact(plan.window ?? 0)} tokens at most`,
   speed: (plan) => `Automatic: it reads about ${num(plan.speed ?? 0)} tokens a second, so longer chats take minutes`,
-  price: () => "Automatic: a large model, where every token sent again costs more",
   chosen: (plan) => `Set by you. Automatic would be ${compact(plan.automatic)}`,
 };
 /** Where chats start to shrink, for each model. Worked out by itself; the slider is only there to overrule it. */
@@ -266,6 +278,48 @@ function StartPoint({ p, busy, onSet }: { p: Provider; busy: boolean; onSet: (mo
     </div>
   );
 }
+
+/** A plan and a machine of one's own have no price per token. This is the public model whose price says what they save. */
+function ListPrice({ p, busy, onSet }: { p: Provider; busy: boolean; onSet: (model: string, id: string | null) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [model, setModel] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [hint, setHint] = useState("");
+  const [models, setModels] = useState<PublicModel[]>([]);
+  const list = useId();
+  const one = p.worth.find((item) => item.model === (model ?? p.last?.model)) ?? p.worth[0]!;
+  const show = () => { setOpen(!open); setText(""); if (!models.length) void api<{ models: PublicModel[] }>("prices").then((found) => setModels(found.models), () => {}); };
+  const type = (value: string) => {
+    const found = models.find((item) => item.name === value || item.id === value);
+    setText(found ? "" : value);
+    setHint("");
+    if (found) void onSet(one.model, found.id);
+  };
+  /** Enter also takes a name or id in another spelling, or a part of one that fits a single model. */
+  const pick = () => {
+    const wanted = plainName(text);
+    if (!wanted) return;
+    const same = models.filter(({ id, name }) => [name, id, id.split("/").at(-1)!].some((known) => plainName(known) === wanted));
+    const found = same.length ? same : models.filter(({ id, name }) => `${plainName(id)}|${plainName(name)}`.includes(wanted));
+    if (found.length === 1) type(found[0]!.id);
+    else setHint(found.length ? `${found.length} models fit. Pick one from the list` : "No public model fits");
+  };
+  return (
+    <div className="grid gap-2">
+      <Row title={one.like ? `Valued like ${one.like.name}` : `No public price for ${one.model}`} desc={one.like ? `${usd(one.like.input)} per million input tokens and ${usd(one.like.reply)} for replies. You pay nothing per token` : "Pick a similar model to see savings in dollars too"}><button type="button" className="cb-btn cb-btn-sm" aria-expanded={open} onClick={show}>{open ? "Done" : one.like ? "Change" : "Pick"}<span className="sr-only"> the model {p.name} is valued like</span></button></Row>
+      {open && p.worth.length > 1 && <select aria-label={`Model of ${p.name} to value`} className="cb-input" style={{ height: 34, fontSize: 12.5 }} value={one.model} onChange={(e) => { setText(""); setModel(e.target.value); }}>
+        {p.worth.map((item) => <option key={item.model} value={item.model}>{item.model} · {item.like?.name ?? "no public price"}</option>)}
+      </select>}
+      {open && <div className="flex items-center gap-2">
+        <input className="cb-input min-w-0 flex-1" style={{ height: 34, fontSize: 12.5 }} list={list} aria-label={`Value ${one.model} like`} placeholder="Search a public model" value={text} disabled={busy} onChange={(e) => type(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") pick(); }} />
+        <datalist id={list}>{models.map((item) => <option key={item.id} value={item.name}>{`${usd(item.input)} in, ${usd(item.reply)} out`}</option>)}</datalist>
+        <button type="button" className="cb-btn cb-btn-sm" disabled={busy || !one.picked} onClick={() => void onSet(one.model, null)}>Automatic</button>
+      </div>}
+      {open && hint && <p role="status" className="cb-faint text-xs">{hint}</p>}
+    </div>
+  );
+}
+const plainName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 function ProviderSheet({ provider, onClose, onSaved, toast }: { provider: Provider | null; onClose: () => void; onSaved: () => void; toast: Toast }) {
   const [form, setForm] = useState({ providerName: provider?.name ?? "", apiType: provider?.apiType ?? "openai-chat-completions", baseUrl: provider?.baseUrl ?? "", apiKey: "", modelIds: provider?.models.join("\n") ?? "" });
@@ -347,7 +401,7 @@ function SettingsView({ gateway, look, toast, onRestart, go }: { go: (view: View
   return (
     <div className="grid items-start gap-4 xl:grid-cols-2">
       <SetCard i={0} title="Long chats" sub="How older history is condensed. Changes apply to the next request." action={<Switch label="Shrink long chats" on={s.compactionEnabled} onChange={(on) => void save({ compactionEnabled: on })} />}>
-        <Row title="Start at" desc="The usual point. Large, slow and small models start sooner by themselves, as shown under Providers">{slider("triggerTokens", 40000, 400000, 10000, "Start shrinking at")}</Row>
+        <Row title="Start at" desc="The usual point. Slow and small models start sooner by themselves, as shown under Providers">{slider("triggerTokens", 40000, 400000, 10000, "Start shrinking at")}</Row>
         <Row title="Always keep recent" desc="The latest part of a chat is never changed">{slider("preserveTokens", 10000, 100000, 5000, "Recent tokens to keep")}</Row>
         <Row title="Strength" desc="Balanced kept every fact in testing; Strong lost about one in five"><Segmented small label="Strength" items={RATES.some((r) => r.id === String(s.compressRate)) ? RATES : [...RATES, { id: String(s.compressRate), label: s.compressRate === "auto" ? "Auto" : `Custom ${s.compressRate}` }]} value={String(s.compressRate)} onChange={(id) => void save({ compressRate: id === "auto" ? "auto" : Number(id) })} /></Row>
         <Row title="Remember shrunk chats" desc={gateway && !gateway.canRemember ? "Works once the ThriftyPiggy app has started the gateway" : `Encrypted on this PC, so a restart costs nothing. Deleted after 7 days unused. ${num(gateway?.savedChats ?? 0)} saved.`}><span className="flex items-center gap-2.5">{Boolean(gateway?.savedChats) && <button type="button" className="cb-btn cb-btn-sm" onClick={() => void clearChats()}>Clear</button>}<Switch label="Remember shrunk chats" on={s.rememberChats} onChange={(on) => void save({ rememberChats: on })} /></span></Row>

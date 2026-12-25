@@ -3,9 +3,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export interface Totals {
   requests: number; errors: number; compacted: number; before: number; after: number; input: number; cached: number; output: number;
   metered: number; compactions: number; failures: number; toolcalls: number; ms: number; saved: number; percentSaved: number; cacheRate: number | null;
-  /** Dollars; `priced` requests had a price, `fallback` of them from models.dev instead of OpenRouter. */
-  priced: number; fallback: number; paid: number; full: number; reply: number; cacheCut: number; moneySaved: number;
+  /** Dollars paid per token, for `priced` requests. */
+  priced: number; paid: number; full: number; reply: number; cacheCut: number; moneySaved: number;
+  /** Plans and own hardware charge nothing per token. For `valued` requests to them: what the same tokens cost at list price. */
+  valued: number; worth: number; worthFull: number; worthSaved: number;
 }
+export type Price = { source: string; paid: number; full: number; reply: number; cacheCut: number } | { source: string; as: string; worth: number; worthFull: number };
+/** Dollars with and without shrinking. `listed` ones are only a value at list price; nobody paid them. */
+export interface Money { now: number; full: number; saved: number; listed: boolean }
+export const moneyOf = (t: Totals): Money | null => (t.priced ? { now: t.paid, full: t.full, saved: t.moneySaved, listed: false } : t.valued ? { now: t.worth, full: t.worthFull, saved: t.worthSaved, listed: true } : null);
+export const moneyIn = (price: Price | null | undefined): Money | null => {
+  if (!price) return null;
+  const [now, full, listed] = "worth" in price ? [price.worth, price.worthFull, true] : [price.paid, price.full, false];
+  return { now, full, saved: full - now, listed };
+};
 export type Billing = "list" | "plan" | "own";
 export interface Trend { at: number; sent: number; saved: number }
 export interface GatewayInfo { pid: number; startedAt: string; scaledownKeyConfigured: boolean; compactionEnabled: boolean; compacting: number; version: string; canRemember: boolean; savedChats: number; welcomed: boolean }
@@ -13,16 +24,20 @@ export type Range = "24h" | "7d" | "30d";
 export interface Slot extends Totals { at: number; sent: number }
 export interface Overview {
   gateway: GatewayInfo; range: Range; unit: "hour" | "day"; series: Slot[]; heat: number[][]; since: number; pricesFrom: number;
+  /** Savings before this time were counted too high. */
+  recounted: number;
   totals: Totals; previous: Totals; lifetime: Totals; providers: Record<string, Totals & { billing: Billing; trend: Trend[] }>;
 }
 /** What filled a request, in estimated tokens. */
 export interface Parts { system: number; tools: number; shrunk: number; earlier: number; recent: number; toolCount: number }
 /** Where a provider's chats start to shrink, and why there. `window` is the model's limit in its own tokens, `room` in estimated ones. */
-export interface ShrinkPlan { start: number; automatic: number; why: "default" | "window" | "speed" | "price" | "chosen"; window: number | null; speed: number | null; keep: number; room: number | null }
+export interface ShrinkPlan { start: number; automatic: number; why: "default" | "window" | "speed" | "chosen"; window: number | null; speed: number | null; keep: number; room: number | null }
 export interface ActivityEvent {
   id: string; at: number; provider: string; kind: "request" | "toolcall" | "compaction" | "compaction_failed";
   model?: string; status?: number; ms?: number; before?: number; after?: number; compacted?: boolean;
-  usage?: { input: number; cached: number; output: number }; cost?: { source: string; paid: number; full: number; reply: number; cacheCut: number } | null; error?: string; reason?: string; method?: string; archived?: number;
+  /** What the app needed it for, if it says so. ZCode does. */
+  purpose?: "chat" | "helper" | "memory" | "page" | "title";
+  usage?: { input: number; cached: number; output: number }; cost?: Price | null; error?: string; reason?: string; method?: string; archived?: number;
   parts?: Parts; start?: number; room?: number; waited?: number;
   /** Pictures and files that went out as text, because the model cannot take them. */
   read?: number;
@@ -32,7 +47,11 @@ export interface Provider {
   billing: Billing; usage: (Totals & { trend: Trend[] }) | null; last: { at: number; model?: string; status?: number; error?: string; reason?: string } | null; logo: { key: string; dark: boolean } | null;
   /** `shrink` is for the model used last, `starts` for each of them. */
   shrink: ShrinkPlan; starts: (ShrinkPlan & { model: string })[]; biggest: { at: number; after: number; parts: Parts; start?: number; room?: number } | null;
+  /** For plans and own hardware: the public model each model's tokens are valued like. */
+  worth: { model: string; picked: boolean; like: PublicModel | null }[];
 }
+/** A model with a public price, in dollars per million tokens. */
+export interface PublicModel { id: string; name: string; input: number; reply: number }
 /** A route of an app other than ZCode. */
 export interface OtherRoute { id: string; name: string; app: string | null; baseUrl: string | null; billing: Billing; logo: Provider["logo"] }
 export interface LastRequest { at: number; status?: number; error?: string }
@@ -44,13 +63,13 @@ export interface ConnectedApp {
 export interface Link { id: string; name: string; baseUrl: string | null; address: string; last: LastRequest | null }
 export interface AppsInfo { gateway: GatewayInfo; apps: ConnectedApp[]; links: Link[]; documents: boolean; tool: { name: string; command: string; args: string[] } }
 export interface AppNotice { id: string; at: number; provider: string; kind: "quota" | "key" | "added" | "question" | "plan"; title: string; text: string; view: "providers" | "settings" | "documents" | "apps"; shown: boolean; hidden: boolean }
-export interface GatewaySettings { compactionEnabled: boolean; triggerTokens: number; preserveTokens: number; compressRate: number | "auto"; rememberChats: boolean; readPictures: boolean; shrinkDocuments: "ask" | "yes" | "no"; autoRoute: boolean; routeGlm: boolean; bypassProviders: string[]; modelStarts: Record<string, number>; providerStarts: Record<string, number> }
+export interface GatewaySettings { compactionEnabled: boolean; triggerTokens: number; preserveTokens: number; compressRate: number | "auto"; rememberChats: boolean; readPictures: boolean; shrinkDocuments: "ask" | "yes" | "no"; autoRoute: boolean; routeGlm: boolean; bypassProviders: string[]; modelStarts: Record<string, number>; providerStarts: Record<string, number>; priceAs: Record<string, string> }
 export interface ReadFile { name: string; kind: string; unit: string; total: number; tokens: number; pages: { number: number; text: string; scanned: boolean; name?: string | null }[] }
 /** One thing "Check for problems" looked at. A fix opens a page or is a change that can be made at once. */
 export interface Finding { state: "ok" | "info" | "warn" | "bad"; title: string; text: string; fix?: { label: string; view?: string; method?: string; path?: string; body?: unknown } }
 export interface Checkup { at: number; results: Finding[]; report: string }
 export interface ShrunkChat { id: string; at?: number; provider?: string; model?: string; was?: number; now: number; first: string; messages: number; files: number }
-export interface ShrunkPart { digest: string; quotes: string[]; files: string[] }
+export interface ShrunkPart { digest: string; quotes: string[]; files: string[]; touched: string[] }
 export interface DocumentsInfo { gateway: GatewayInfo; available: boolean }
 export interface TestResult { ok: boolean; status?: number; ms: number; message: string }
 
@@ -182,7 +201,7 @@ export const compact = (n: number) => {
 export const usd = (n: number): string => {
   if (n < 0) return `-${usd(-n)}`;
   if (n > 0 && n < 0.0001) return "under 0.01¢";
-  if (n > 0 && n < 0.01) return `${Number((n * 100).toPrecision(2))}¢`;
+  if (n > 0 && n < 0.0995) return `${Number((n * 100).toPrecision(2))}¢`;
   return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: n >= 1000 ? 0 : 2 });
 };
 export const pct = (n: number) => `${Math.round(n * 100)}%`;

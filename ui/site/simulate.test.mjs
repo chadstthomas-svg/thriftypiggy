@@ -39,8 +39,9 @@ async function real({ requests, added, fixed, start, keep }) {
 }
 
 for (const shape of [
-  { start: 80000, keep: 30000, added: 2000, fixed: 20000, requests: 100 },
-  { start: 80000, keep: 30000, added: 4000, fixed: 15000, requests: 120 },
+  { start: 100000, keep: 20000, added: 2000, fixed: 20000, requests: 120 },
+  { start: 100000, keep: 20000, added: 4000, fixed: 15000, requests: 200 },
+  { start: 60000, keep: 20000, added: 2000, fixed: 15000, requests: 100 },
   { start: 150000, keep: 40000, added: 2000, fixed: 20000, requests: 200 }
 ]) {
   test(`the page saves what the app saves: from ${shape.start / 1000}K, ${shape.requests} requests of ${shape.added}`, async () => {
@@ -51,12 +52,13 @@ for (const shape of [
   });
 }
 
-test('it starts where the app starts', () => {
-  for (const { id } of MODELS) {
-    const tiers = PRICES[id];
-    const limits = createLimits({ config: loadConfig({}), price: () => tiers[0][0] });
+test('it starts where the app starts, also where the user moves the start', () => {
+  const config = loadConfig({});
+  const limits = createLimits({ config });
+  for (const chosen of [undefined, 40000, 80000, 100000, 200000]) {
+    config.modelStarts = chosen ? { 'p|m': chosen } : {};
     const { start, keep } = limits.plan('p', 'm');
-    assert.deepEqual([planFor(tiers).start, planFor(tiers).keep], [start, keep], id);
+    assert.deepEqual([planFor(chosen).start, planFor(chosen).keep], [start, keep], `${chosen}`);
   }
 });
 

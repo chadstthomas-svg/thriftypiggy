@@ -74,7 +74,7 @@ try {
 
   // A long chat, sent twice as an app would: the first time it is shrunk in the background.
   const input = [{ role: 'user', content: 'Start' }];
-  for (let i = 0; i < 12; i += 1) input.push({ role: 'assistant', content: `Step ${i}, the port is 48${10 + i}` }, { type: 'function_call', call_id: `c${i}`, name: 'Read', arguments: '{}' }, { type: 'function_call_output', call_id: `c${i}`, output: 'detail '.repeat(300) });
+  for (let i = 0; i < 12; i += 1) input.push({ role: 'assistant', content: `Step ${i}, the port is 48${10 + i}` }, { type: 'function_call', call_id: `c${i}`, name: 'Read', arguments: JSON.stringify({ file_path: `C:\\work\\part-${i % 3}.mjs` }) }, { type: 'function_call_output', call_id: `c${i}`, output: 'detail '.repeat(300) });
   const send = () => fetch(`${G}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer x' }, body: JSON.stringify({ model: 'gpt-6-luna', input }) });
   await send();
   await until(async () => (await (await fetch(`${G}/api/activity`)).json()).events.some(event => event.kind === 'compaction'), 10000);
@@ -82,7 +82,7 @@ try {
   await main.js(`location.hash='#/activity'`);
   await shows(/What happened/, 5000);
   await click(main, 'Shrunk chats');
-  await settled('shows what the model gets instead of the older part', async () => { const page = await text(main); return page.includes('CONDENSED_BY_STAND_IN') && page.includes('the port is 4811'); });
+  await settled('shows what the model gets instead of the older part', async () => { const page = await text(main); return page.includes('CONDENSED_BY_STAND_IN') && page.includes('the port is 4811') && /Files it worked with\s+only read in C:\\work: part-/i.test(page); });
   log('and shows it to nobody else', (await fetch(`${G}/api/chats`)).status === 403);
   await picture('chats');
 

@@ -9,6 +9,7 @@ import { wrap } from './attachments.mjs';
 import { estimateTokens, standoutLines } from './compactor.mjs';
 import { fakeReader, picture } from './reader/fake.mjs';
 import { createGatewayServer, loadConfig } from './server.mjs';
+import { ARCHIVE_HEADER } from './shim.mjs';
 
 const SOURCE = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
 const servers = [];
@@ -439,6 +440,18 @@ test('routes by provider and keeps provider headers', async () => {
   assert.equal((await f.post('/r/nope/chat/completions', {})).status, 404);
 });
 
+test('a key that belongs to a plan is noticed on its way through, and never kept', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sd-plan-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const limitsPath = join(dir, 'limits.json');
+  const { post, upstream } = await fixture({ options: { limitsPath } });
+  await post('/r/minimax/v1/messages', { model: 'MiniMax-M4', messages: [{ role: 'user', content: 'Hi' }] }, { 'x-api-key': 'sk-cp-test-secret' });
+  assert.equal(upstream[0].headers['x-api-key'], 'sk-cp-test-secret');
+  const saved = readFileSync(limitsPath, 'utf8');
+  assert.deepEqual(JSON.parse(saved).minimax, { subscribed: true });
+  assert.ok(!saved.includes('secret'));
+});
+
 test('streams upstream chunks as they arrive', async () => {
   let release;
   const f = await fixture({ upstreamHandler: (_req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: one\n\n'); release = () => res.end('data: [DONE]\n\n'); } });
@@ -602,6 +615,68 @@ test('pictures are left alone for models that see, for GLM and when it is switch
   assert.equal((await blind.post('/r/qwen/chat/completions', chat('other'))).status, 400);
   assert.equal((await blind.post('/r/qwen/chat/completions', chat('other'))).status, 400);
   assert.deepEqual(blind.upstream.slice(2).map(call => JSON.stringify(call.body).includes('image_url')), [true, false, true, false]);
+});
+
+// Where the marks for OpenAI's cache stand in a request: what each marked message begins with.
+const marksOf = ({ input }) => input.flatMap(item => (Array.isArray(item.content) ? item.content : [])).filter(part => part.prompt_cache_breakpoint).map(({ text }) => (text.startsWith(ARCHIVE_HEADER) ? 'SHRUNK' : text));
+
+test('OpenAI is told where the shrunk part of a chat ends, so that it stays in the cache through the next shrink', async () => {
+  const { post, upstream, gateway } = await fixture({ env: { SCALEDOWN_TRIGGER_TOKENS: '6000' } });
+  const seen = [];
+  for (const turns of [2, 14, 14, 22, 22, 30, 30]) {
+    await post('/v1/responses', zcodeResponses(turns));
+    seen.push(marksOf(upstream.at(-1).body));
+    await gateway.compactor.idle();
+  }
+  assert.deepEqual(seen.filter((_, index) => index % 2 === 0), [[], ['First request', 'SHRUNK'], ['First request', 'SHRUNK', 'SHRUNK'], ['First request', 'SHRUNK', 'SHRUNK']]);
+  const parts = upstream.at(-1).body.input.filter(item => item.content?.[0]?.text?.startsWith(ARCHIVE_HEADER));
+  assert.equal(parts.length, 3);
+  assert.deepEqual(parts.map(item => Boolean(item.content[0].prompt_cache_breakpoint)), [false, true, true], 'the newest two; the end of the chat is the fourth point');
+  // Everything up to the first part and the part itself is still there, word for word.
+  const early = upstream[2].body.input.slice(0, 3);
+  assert.deepEqual(marksOf({ input: early }), ['First request', 'SHRUNK']);
+  assert.deepEqual(upstream[4].body.input.slice(0, 3), early);
+
+  // Other providers never see a mark.
+  for (const [path, chat] of [['/r/qwen/chat/completions', zcodeChat(24)], ['/r/minimax/v1/messages', zcodeAnthropic(24)]]) {
+    await post(path, chat);
+    await gateway.compactor.idle();
+    await post(path, chat);
+    assert.ok(upstream.at(-1).raw.includes(ARCHIVE_HEADER));
+    assert.ok(!upstream.at(-1).raw.includes('prompt_cache_breakpoint'));
+  }
+});
+
+test('a model that refuses the marks for the cache gets none for a week', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-marks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstreamHandler = (_req, res, body) => (JSON.stringify(body).includes('prompt_cache_breakpoint') ? reply(res, 400, { error: { message: 'Unsupported parameter.' } }) : reply(res, 200, { ok: true }));
+  const { post, upstream, gateway } = await fixture({ upstreamHandler, options: { limitsPath: join(dir, 'limits.json') } });
+  const chat = zcodeResponses(14);
+  await post('/v1/responses', chat);
+  await gateway.compactor.idle();
+  assert.equal((await post('/v1/responses', chat)).status, 200);
+  const chats = () => upstream.filter(({ body }) => body); // it is also asked for its list of models
+  assert.deepEqual(chats().map(({ body }) => marksOf(body).length), [0, 2, 0]);
+  assert.ok(chats()[2].raw.includes(ARCHIVE_HEADER), 'it is still the shrunk chat');
+  assert.equal((await post('/v1/responses', chat)).status, 200);
+  assert.equal(chats().length, 4, 'from then on it goes without at once');
+  assert.ok(JSON.parse(readFileSync(join(dir, 'limits.json'), 'utf8'))['openai|gpt-6-luna'].noMarks > 0);
+  // Any other model is asked on its own.
+  await post('/v1/responses', { ...chat, model: 'gpt-6.2-sol' });
+  assert.deepEqual(chats().slice(-2).map(({ body }) => marksOf(body).length), [2, 0]);
+
+  // An error that has nothing to do with the marks arrives as it was, and nothing is remembered.
+  const broken = await fixture({ upstreamHandler: (_req, res, body) => (body.input.length > 40 ? reply(res, 400, { error: { message: 'Too many items' } }) : reply(res, 200, { ok: true })) });
+  await broken.post('/v1/responses', chat);
+  await broken.gateway.compactor.idle();
+  const longer = zcodeResponses(14);
+  longer.input.push(...Array.from({ length: 40 }, () => ({ role: 'user', content: [{ type: 'input_text', text: 'more' }] })));
+  const refused = await broken.post('/v1/responses', longer);
+  assert.equal(refused.status, 400);
+  assert.match(await refused.text(), /Too many items/);
+  await broken.post('/v1/responses', chat);
+  assert.equal(marksOf(broken.upstream.at(-1).body).length, 2, 'the next one has its marks again');
 });
 
 test('tools Claude Code loaded on demand stay usable after the part that loaded them is shrunk', async () => {

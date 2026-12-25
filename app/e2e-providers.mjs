@@ -41,8 +41,8 @@ log('the provider shows why', Boolean(explained), explained ? '' : JSON.stringif
 writeFileSync(`${S}/providers.png`, await main.pic());
 
 const starts = async () => (await providers()).find(p => p.id === 'cloud').starts.map(({ model, start, why }) => [model, start / 1000, why].join(' ')).join();
-const [sooner] = await until(async () => /M3 1\d0 default,MiniMax-M4 80 price/.test(await starts()) && /Starts at 80K to 1\d0K tokens/.test(await text(main)));
-log('a large model starts to shrink sooner', Boolean(sooner), await starts());
+const [usual] = await until(async () => /M3 100 default,MiniMax-M4 100 default/.test(await starts()) && /Starts at 100K tokens/.test(await text(main)));
+log('every model starts to shrink at the usual point', Boolean(usual), await starts());
 const card = name => `[...document.querySelectorAll('section, article')].find(s => s.getAttribute('aria-label') === '${name}' || s.querySelector('h2')?.textContent === '${name}')`;
 const change = (selector, value, event) => main.js(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return false; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event(e.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })()`).then(done => done && event ? main.js(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }))`) : done);
 await main.js(`${card('Cloud Models')}?.querySelector('[aria-expanded]')?.click()`);
@@ -52,11 +52,20 @@ await main.js(`${card('Cloud Models')}.scrollIntoView({ block: 'center' })`);
 await sleep(700);
 writeFileSync(`${S}/starts.png`, await main.pic());
 await change('input[aria-label="Start shrinking MiniMax-M4 at"]', '60000', true);
-const [own] = await until(async () => /M3 1\d0 default,MiniMax-M4 60 chosen/.test(await starts()), 8000);
+const [own] = await until(async () => /M3 100 default,MiniMax-M4 60 chosen/.test(await starts()), 8000);
 log('its start point can be changed without touching the other models', Boolean(own), await starts());
 await until(() => main.js(`(() => { const b = [...${card('Cloud Models')}.querySelectorAll('button')].find(b => b.textContent === 'Automatic'); if (!b || b.disabled) return false; b.click(); return true; })()`), 5000);
-const [back] = await until(async () => /MiniMax-M4 80 price/.test(await starts()), 8000);
+const [back] = await until(async () => /M3 100 default,MiniMax-M4 100 default/.test(await starts()), 8000);
 log('and set back to automatic', Boolean(back), await starts());
+
+// Nobody sells the model of this machine of your own, so its tokens can be valued like a similar one.
+const homelab = async () => ({ ...(await providers()).find(p => p.id === 'new-provider-3').worth[0], ...(await (await fetch(`${G}/api/overview?range=30d`)).json()).providers['new-provider-3'] });
+const unknown = await homelab();
+await until(() => main.js(`(() => { const b = [...${card('Homelab')}.querySelectorAll('button')].find(b => b.textContent.startsWith('Pick')); b?.click(); return Boolean(b); })()`), 8000);
+await until(() => main.js(`Boolean(document.querySelector('input[aria-label="Value big-model like"]')?.list?.options.length)`), 20000);
+await change('input[aria-label="Value big-model like"]', 'openai/gpt-6-luna');
+const [valued] = await until(async () => { const { picked, like, worthSaved } = await homelab(); return picked && like.id === 'openai/gpt-6-luna' && worthSaved > 0; }, 8000);
+log('a model without a public price can be valued like another, for what it did before too', unknown.model === 'big-model' && !unknown.like && !unknown.worthSaved && unknown.saved > 0 && Boolean(valued), JSON.stringify(await homelab()).slice(0, 200));
 
 await click(main, 'Use the gateway for DeepSeek Pro');
 const [off] = await until(async () => (await providers()).find(p => p.id === 'acme')?.viaGateway === false);

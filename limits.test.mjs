@@ -67,21 +67,37 @@ test('your own start point wins, the lowest one stays usable, and only suitable 
   assert.equal(limits.plan('b', 'M').why, 'speed');
 });
 
-test('large models start sooner than others, a start point can be set per model, and your own machines have no price', () => {
+test('every model starts at the usual point, whatever it costs, and a start point can be set per model', () => {
   const settings = config();
-  const limits = createLimits({ config: settings, isOwn: id => id === 'mine', price: (_provider, model) => ({ large: 8, middle: 0.8, small: 0.3 })[model] ?? null });
+  const limits = createLimits({ config: settings });
   const plan = (provider, model) => { const { start, keep, why } = limits.plan(provider, model); return [start, keep, why]; };
-  assert.deepEqual(plan('cloud', 'large'), [80000, 30000, 'price']);
-  assert.deepEqual(plan('cloud', 'middle'), [80000, 30000, 'price']);
-  for (const [provider, model] of [['cloud', 'small'], ['cloud', 'unknown'], ['mine', 'large']]) assert.deepEqual(plan(provider, model), [150000, 40000, 'default']);
+  assert.deepEqual(plan('cloud', 'large'), [150000, 40000, 'default']);
   settings.modelStarts = { 'cloud|large': 60000 };
   assert.deepEqual(plan('cloud', 'large'), [60000, 22500, 'chosen']);
-  assert.deepEqual(plan('cloud', 'middle'), [80000, 30000, 'price'], 'other models of the provider keep theirs');
+  assert.deepEqual(plan('cloud', 'middle'), [150000, 40000, 'default'], 'other models of the provider keep theirs');
   settings.providerStarts = { cloud: 100000 };
   assert.deepEqual([plan('cloud', 'large')[0], plan('cloud', 'middle')[0]], [60000, 100000], 'the model comes before the provider');
-  settings.triggerTokens = 50000;
-  settings.providerStarts = {};
-  assert.equal(plan('cloud', 'middle')[2], 'default', 'a lower general start point applies to large models too');
+});
+
+test('it knows which models of a provider were ever used', () => {
+  const limits = createLimits({ config: config(), history: [read('mine', 48000, 12000)] });
+  assert.deepEqual([limits.modelsOf('mine'), limits.modelsOf('min')], [['M'], []]);
+});
+
+test('a plan is known by its key, or because the provider refuses a request over it', () => {
+  const open = history => createLimits({ config: config(), path: join(dir, 'plans.json'), history });
+  const limits = open([]);
+  const steps = [[null, false], [true, true], [null, true], [false, false]];
+  assert.deepEqual(steps.map(([said]) => { limits.subscribe('minimax', said); return limits.subscribed('minimax'); }), steps.map(([, now]) => now));
+  limits.learn({ provider: 'minimax', model: 'MiniMax-M4', status: 402, reason: 'Insufficient balance. Top up or buy a Token Plan.' });
+  assert.equal(limits.subscribed('minimax'), false, 'an offer is not a plan');
+  const refusal = { provider: 'minimax', model: 'MiniMax-M4', status: 429, reason: 'Token Plan usage limit reached: Upgrade your plan or purchase Credits for more usage. (2056)' };
+  limits.learn(refusal);
+  assert.ok(limits.subscribed('minimax') && !limits.subscribed('openai'));
+  assert.ok(open([]).subscribed('minimax'), 'after a restart too');
+  limits.subscribe('minimax', false);
+  assert.ok(open([{ kind: 'request', ...refusal }]).subscribed('minimax'), 'also when it happened before this version');
+  assert.deepEqual(limits.modelsOf('minimax'), []);
 });
 
 test('what was learned survives a restart, and a machine of your own is asked for its limits once a day', async () => {

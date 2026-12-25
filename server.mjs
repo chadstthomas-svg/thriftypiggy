@@ -15,15 +15,16 @@ import { createLimits } from './limits.mjs';
 import { createMetrics, extractUsage } from './metrics.mjs';
 import { LIVE, PORT } from './port.mjs';
 import { createPriceList } from './price-list.mjs';
-import { billing, priceRequest } from './pricing.mjs';
+import { billing, planKey, priceRequest, worthOf } from './pricing.mjs';
 import { createRouteTable, ROUTES_PATH } from './routing.mjs';
 import { ScaleDownError, selectTool } from './scaledown.mjs';
 import { loadSettings, prepareFirstStart, saveSettings } from './settings.mjs';
 import { classify, createAlerts, reasonFrom } from './alerts.mjs';
 import { createLogos } from './logos.mjs';
+import { createSideRequests, isMemoryOfChat, purposeOf } from './side-requests.mjs';
 import { createProviderSync, HOLD_PATH } from './provider-sync.mjs';
 import { createReader } from './reader.mjs';
-import { formatFor, normalizeParams, planSignIn } from './shim.mjs';
+import { formatFor, markShrunk, normalizeParams, planSignIn } from './shim.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? '';
 const GLM_MODEL = /(^|\/)glm/i;
@@ -56,11 +57,12 @@ export function loadConfig(env = process.env) {
     importedProviders: [],
     modelStarts: {},
     providerStarts: {},
+    priceAs: {},
     rememberChats: true,
     readPictures: true,
     shrinkDocuments: 'ask',
-    triggerTokens: number(env.SCALEDOWN_TRIGGER_TOKENS, 150000),
-    preserveTokens: number(env.SCALEDOWN_PRESERVE_TOKENS, 40000),
+    triggerTokens: number(env.SCALEDOWN_TRIGGER_TOKENS, 100000),
+    preserveTokens: number(env.SCALEDOWN_PRESERVE_TOKENS, 20000),
     minArchiveTokens: number(env.SCALEDOWN_MIN_ARCHIVE_TOKENS, 20000),
     // The API takes "auto" or a number; a numeric string is not a documented value.
     compressRate: rate === 'auto' ? 'auto' : number(rate, 0.5, 0.01, 0.99),
@@ -284,13 +286,18 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
   const stats = createStats();
   const upstreamOf = provider => lookupRoute(provider) ?? (provider === 'openai' ? config.openaiBaseUrl : null);
   const prices = createPriceList({ path: pricesPath, fetchImpl, logger });
-  const metrics = createMetrics({ path: metricsPath, logger, price: (provider, event) => priceRequest({ ...event, baseUrl: upstreamOf(provider), prices }) });
+  let limits = null; // It starts from the history, which already asks who has a plan.
+  const subscribed = provider => Boolean(limits?.subscribed(provider));
+  const billingOf = provider => billing(upstreamOf(provider), subscribed(provider));
+  const pricedLike = (provider, model) => ({ baseUrl: upstreamOf(provider), model, plan: subscribed(provider), as: config.priceAs[`${provider}|${model}`] ?? null, prices });
+  const metrics = createMetrics({ path: metricsPath, logger, free: provider => billingOf(provider) !== 'list',
+    price: (provider, event) => priceRequest({ ...event, ...pricedLike(provider, event.model) }),
+    worth: (provider, model, tokens) => worthOf({ ...tokens, ...pricedLike(provider, model) }) });
   // Older usage is priced once the current list is in, or could not be had.
-  void (pricesPath ? prices.start() : Promise.resolve()).then(() => metrics.priceHistory());
-  const limits = createLimits({ config, path: limitsPath, fetchImpl, logger, history: metrics.events(),
+  void (pricesPath ? prices.start() : Promise.resolve()).then(() => metrics.priceHistory(limits.modelsOf));
+  limits = createLimits({ config, path: limitsPath, fetchImpl, logger, history: metrics.events(),
     isOwn: provider => billing(upstreamOf(provider)) === 'own', listed: (provider, model) => (upstreamOf(provider) ? prices.window(upstreamOf(provider), model) : null),
-    takes: (provider, model) => (upstreamOf(provider) ? prices.takes(upstreamOf(provider), model) : null),
-    price: (provider, model) => (upstreamOf(provider) ? prices.input(upstreamOf(provider), model) : null) });
+    takes: (provider, model) => (upstreamOf(provider) ? prices.takes(upstreamOf(provider), model) : null) });
   const attachments = createAttachments({ reader, logger });
   const alerts = createAlerts({ path: alertsPath, logger });
   const logos = logosPath ? createLogos({ dir: logosPath, logger }) : null;
@@ -314,11 +321,12 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
   const connections = connectionsPath ? createConnections({ path: connectionsPath, glm: () => config.routeGlm, serial, logger }) : null;
   const store = chatsPath ? createChatStore({ dir: chatsPath, key: chatKey, enabled: () => config.rememberChats, logger }) : null;
   const compactor = createCompactor(config, fetchImpl, logger, stats, store, attachments);
+  const sides = createSideRequests();
   let leaving = false;
   let active = 0;
   const startedAt = new Date().toISOString();
   const documents = createDocuments({ reader, config, fetchImpl, logger, onLong: askAboutDocuments });
-  const appApi = createAppApi({ documents, connections, config, metrics, compactor, startedAt, fetchImpl, settingsPath, envPath, uiRoot, store, alerts, logos, sync, serial, limits, version: VERSION, pricesFrom: prices.from, billingOf: provider => billing(upstreamOf(provider)), handover, leaving: () => leaving });
+  const appApi = createAppApi({ documents, connections, config, metrics, compactor, startedAt, fetchImpl, settingsPath, envPath, uiRoot, store, alerts, logos, sync, serial, limits, version: VERSION, prices, billingOf, handover, leaving: () => leaving });
 
   // Frees the port at once for a newer gateway, while replies in progress run to their end.
   function handover() {
@@ -351,6 +359,22 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
     }
   }
 
+  /** A request of ZCode's memory in the form of its chat's last one, or null when it has to go out as it came. */
+  function likeTheChat(request) {
+    let reason;
+    try {
+      const { most, keep } = limits.plan(request.provider, request.model);
+      const found = sides.reuse(request);
+      const after = found.body && estimateTokens(found.body);
+      if (after <= most) return { ...found, after, parts: whatFills(found.body, request.format, keep) };
+      reason = found.reason ?? 'too long for the model';
+    } catch (error) {
+      reason = error.message;
+    }
+    logger.info(`[gateway] ${request.provider} model=${request.model} a memory request goes out as it came: ${reason}`);
+    return null;
+  }
+
   async function handle(req, res) {
     if (!isLoopbackHost(req.headers.host)) return sendError(res, 421, 'loopback_only', 'This gateway accepts loopback connections only.');
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -377,6 +401,7 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
       if (plan === 'ChatGPT' && target.hostname === 'api.openai.com') target = new URL(`https://chatgpt.com/backend-api/codex${path}${url.search}`);
       void letGo(provider, plan);
     }
+    limits.subscribe(provider, planKey(req.headers));
 
     let payload = ['GET', 'HEAD'].includes(req.method) ? null : await readBody(req, config.maxRequestBytes);
     if (payload === null && !['GET', 'HEAD'].includes(req.method)) return sendError(res, 413, 'request_too_large', 'Request body exceeds the local gateway limit.');
@@ -388,6 +413,8 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
     let streamed = false;
     let settle = null;
     let again = null;
+    let keep = null;
+    const purpose = purposeOf(req.headers);
     const started = Date.now();
     if (format) {
       let body;
@@ -400,30 +427,46 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
       streamed = body?.stream === true;
       if (body && typeof body === 'object' && !untouched(model)) {
         const original = body;
+        const session = req.headers['x-session-id'];
+        const shrinks = config.compactionEnabled && !config.bypassProviders.includes(provider);
         const has = config.readPictures && attachments.available ? attachments.count(body, format) : { pictures: 0, files: 0 };
         const asText = async lacks => {
           const swapped = await attachments.asText(body, format, lacks);
           body = swapped.body;
           tokens.read = (tokens.read ?? 0) + swapped.count;
         };
-        if (has.pictures || has.files) {
-          const sight = limits.sight(provider, model);
-          const lacks = { pictures: Boolean(has.pictures) && sight.pictures === false, files: Boolean(has.files) && sight.files === false };
-          if (lacks.pictures || lacks.files) await asText(lacks);
-          const left = { pictures: lacks.pictures ? 0 : has.pictures, files: lacks.files ? 0 : has.files };
-          // A model nobody knows gets the picture. If it refuses, the same request goes out once more with text.
-          if (left.pictures || left.files) settle = (status, text) => {
-            const refused = refusedMedia(status, reasonFrom(text) || text.slice(0, 2000), left);
-            if (!refused) return false;
-            again = async () => { await asText(refused); await prepare(); return refused; };
+        const asItCame = async () => {
+          if (has.pictures || has.files) {
+            const sight = limits.sight(provider, model);
+            const lacks = { pictures: Boolean(has.pictures) && sight.pictures === false, files: Boolean(has.files) && sight.files === false };
+            if (lacks.pictures || lacks.files) await asText(lacks);
+            const left = { pictures: lacks.pictures ? 0 : has.pictures, files: lacks.files ? 0 : has.files };
+            // A model nobody knows gets the picture. If it refuses, the same request goes out once more with text.
+            if (left.pictures || left.files) settle = (status, text) => {
+              const refused = refusedMedia(status, reasonFrom(text) || text.slice(0, 2000), left);
+              if (!refused) return false;
+              again = async () => { await asText(refused); await prepare(); return refused; };
+              return true;
+            };
+          }
+          const outgoing = await prepare();
+          if (!marks || !compaction.compacted) return outgoing;
+          const media = settle;
+          settle = (status, text) => {
+            if (media?.(status, text)) return true;
+            if (status !== 400) return false;
+            // Nobody says what models without such marks do with them, so the same request goes out once more without.
+            again = async () => { marks = false; await prepare(); return { marks: true }; };
             return true;
           };
-        }
+          return outgoing;
+        };
+        let marks = path.endsWith('/responses') && (target.hostname === 'api.openai.com' || upstream === config.openaiBaseUrl) && limits.takesMarks(provider, model);
         const prepare = async () => {
           const plan = limits.plan(provider, model);
           void limits.look(provider, model, new URL(target.href.replace(/(chat\/completions|responses|messages)(\?.*)?$/, 'models')), req.headers);
           try {
-            if (config.compactionEnabled && !config.bypassProviders.includes(provider)) compaction = await compactor.apply(body, format, provider, plan, new Promise(resolve => { res.once('close', resolve); }));
+            if (shrinks) compaction = await compactor.apply(body, format, provider, plan, new Promise(resolve => { res.once('close', resolve); }));
           } catch (error) {
             // Compaction is an optimisation; it must never cost the user a request.
             logger.warn(`[gateway] compaction error, sending full history: ${error.message}`);
@@ -436,13 +479,27 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
           if (compaction.start) tokens.start = compaction.start;
           if (plan.room) tokens.room = plan.room;
           if (compaction.waited) tokens.waited = compaction.waited;
-          const outgoing = normalizeParams(compaction.body ?? body, path, upstream);
-          if (outgoing !== original) payload = Buffer.from(JSON.stringify(outgoing));
+          const whole = normalizeParams(compaction.body ?? body, path, upstream);
+          const outgoing = marks && compaction.compacted ? markShrunk(whole) : whole;
+          payload = outgoing === original ? received : Buffer.from(JSON.stringify(outgoing));
+          if (purpose === 'chat') keep = () => sides.keep({ session, provider, model, items: original[format.itemsKey], sent: outgoing, compacted: compaction.compacted, start: compaction.start });
           return outgoing;
         };
-        const outgoing = await prepare();
+        const received = payload;
+        // In the form of the chat's own last request the provider finds it in its cache.
+        const asTheChat = ({ body: like, ...known }) => {
+          const outgoing = normalizeParams(like, path, upstream);
+          payload = Buffer.from(JSON.stringify(outgoing));
+          tokens = { before: estimateTokens(original), ...known };
+          compaction = tokens;
+          // Should the provider not take it like that, it goes out as ZCode wrote it.
+          settle = status => { if (![400, 404, 413, 422].includes(status)) return false; again = async () => { compaction = { compacted: false }; await asItCame(); return null; }; return true; };
+          return outgoing;
+        };
+        const alike = shrinks && isMemoryOfChat(req.headers) ? likeTheChat({ session, provider, model, body, format }) : null;
+        const outgoing = alike ? asTheChat(alike) : await asItCame();
         if (res.destroyed) {
-          metrics.request({ provider, model, status: 0, ms: Date.now() - started, ...tokens, error: 'cancelled' });
+          metrics.request({ provider, model, purpose, status: 0, ms: Date.now() - started, ...tokens, error: 'cancelled' });
           return logger.info(`[gateway] ${provider} ${path} model=${model} client_closed while shrinking elapsed_ms=${Date.now() - started}`);
         }
         try {
@@ -470,10 +527,10 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         const refused = await again();
         [tap, waiting] = [usageTap(), wait()];
         status = await forward(req, res, target, payload, config, tap, waiting);
-        // Only remembered once it is clear that the picture was the problem.
-        if (status < 400) {
+        // Only remembered once it is clear that this was the problem.
+        if (refused && status < 400) {
           limits.refused(provider, model, refused);
-          logger.info(`[gateway] ${provider} model=${model} cannot take ${refused.pictures ? 'pictures' : 'files'}; it gets their text instead`);
+          logger.info(`[gateway] ${provider} model=${model} ${refused.marks ? 'takes no marks for its cache; it goes without them' : `cannot take ${refused.pictures ? 'pictures' : 'files'}; it gets their text instead`}`);
         }
       }
       if (format) {
@@ -481,15 +538,16 @@ export function createGatewayServer(config = loadConfig(), fetchImpl = globalThi
         const problem = classify(status, reason);
         if (problem) alerts.raise(provider, problem, reason);
         else if (status < 300) alerts.clear(provider);
+        if (status < 300) keep?.();
         const usage = tap.usage();
-        metrics.request({ provider, model, status, ms: Date.now() - started, ...tokens, usage, reason });
+        metrics.request({ provider, model, purpose, status, ms: Date.now() - started, ...tokens, usage, reason });
         limits.learn({ provider, model, status, ms: Date.now() - started - (tokens.waited ?? 0), after: tokens.after, usage, reason });
       }
       const size = compaction.before ? ` tokens~${compaction.before}${compaction.compacted ? `->${compaction.after}` : ''}${compaction.waited ? ` waited_ms=${compaction.waited}` : ''}` : '';
-      logger.info(`[gateway] ${provider} ${path} model=${model} status=${status}${size}${waiting?.opened ? ' kept_waiting' : ''} elapsed_ms=${Date.now() - started}`);
+      logger.info(`[gateway] ${provider} ${path} model=${model}${purpose && purpose !== 'chat' ? ` for=${purpose}` : ''} status=${status}${size}${waiting?.opened ? ' kept_waiting' : ''} elapsed_ms=${Date.now() - started}`);
     } catch (error) {
       if (format) {
-        const outcome = { provider, model, status: res.headersSent && !waiting?.opened ? res.statusCode : 0, ms: Date.now() - started, ...tokens, error: res.destroyed ? 'cancelled' : 'unreachable' };
+        const outcome = { provider, model, purpose, status: res.headersSent && !waiting?.opened ? res.statusCode : 0, ms: Date.now() - started, ...tokens, error: res.destroyed ? 'cancelled' : 'unreachable' };
         metrics.request(outcome);
         limits.learn({ ...outcome, ms: outcome.ms - (tokens.waited ?? 0) });
       }

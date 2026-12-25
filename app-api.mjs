@@ -39,7 +39,7 @@ class ApiError extends Error {
 
 // Serves the dashboard and its data. Everything here is loopback only, API keys are never
 // returned, and changes need a header that other websites cannot send.
-export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl, settingsPath = null, envPath = ENV_PATH, uiRoot = UI_ROOT, store = null, alerts = createAlerts(), logos = null, sync = null, serial = task => task(), limits = createLimits({ config }), version = '', billingOf = () => 'list', pricesFrom = () => Date.now(), handover = () => {}, leaving = () => false, documents = { available: false }, connections = null }) {
+export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl, settingsPath = null, envPath = ENV_PATH, uiRoot = UI_ROOT, store = null, alerts = createAlerts(), logos = null, sync = null, serial = task => task(), limits = createLimits({ config }), version = '', billingOf = () => 'list', prices = () => Date.now(), handover = () => {}, leaving = () => false, documents = { available: false }, connections = null }) {
   const gateway = () => ({
     pid: process.pid, startedAt, scaledownKeyConfigured: Boolean(config.scaledownApiKey),
     compactionEnabled: config.compactionEnabled, compacting: compactor.active(),
@@ -62,7 +62,7 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
   /** Routes of other apps: what to call them and which logo they get. */
   async function otherRoutes() {
     const routes = await readRoutes();
-    return (connections?.names() ?? []).map(({ id, name, app }) => ({ id, name, app, baseUrl: routes[id] ?? null, billing: billing(routes[id]), logo: logos?.keyFor({ id, name: app === 'Claude Code' ? 'anthropic.com' : name, baseUrl: routes[id], models: [] }) ?? null }));
+    return (connections?.names() ?? []).map(({ id, name, app }) => ({ id, name, app, baseUrl: routes[id] ?? null, billing: billing(routes[id], limits.subscribed(id)), logo: logos?.keyFor({ id, name: app === 'Claude Code' ? 'anthropic.com' : name, baseUrl: routes[id], models: [] }) ?? null }));
   }
 
   async function appList() {
@@ -85,6 +85,13 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
     } catch { return { ok: false, status: 0, ms: Date.now() - started, message: 'No reply within 15 seconds.' }; }
   }
 
+  /** The public model whose price says what a model of a plan or of the user's own is worth. */
+  function worthLike(provider, baseUrl, model) {
+    const picked = config.priceAs[`${provider}|${model}`] ?? null;
+    const found = prices.find(baseUrl, model, { as: picked, loosely: true });
+    return { model, picked: Boolean(picked), like: found && { id: found.id, name: found.name, input: found.tiers[0][0], reply: found.tiers[0][3] } };
+  }
+
   async function providerList() {
     const [data, routes] = [await zcode(), await readRoutes()];
     const usage = metrics.overview('30d').providers;
@@ -100,12 +107,14 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
       const rule = data.config.providerConfigRules.providerRules.find(item => item.providerId === provider.providerId);
       const baseUrl = viaGateway ? routes[provider.providerId] ?? null : provider.baseUrl;
       const models = modelsOf(data, rule);
+      const paidBy = billing(baseUrl, limits.subscribed(provider.providerId));
       return {
         logo: logos?.keyFor({ templateId: rule.templateId, id: provider.providerId, name: provider.providerName, baseUrl, models }) ?? null,
-        id: provider.providerId, name: provider.providerName ?? provider.providerId, apiType: provider.apiType, models, baseUrl, viaGateway, billing: billing(baseUrl),
+        id: provider.providerId, name: provider.providerName ?? provider.providerId, apiType: provider.apiType, models, baseUrl, viaGateway, billing: paidBy,
         hasKey: Boolean(rule.config?.access?.apiKey), compaction: !config.bypassProviders.includes(provider.providerId),
         shrink: limits.plan(provider.providerId, last[provider.providerId]?.model ?? models[0] ?? ''),
         starts: models.map(model => ({ model, ...limits.plan(provider.providerId, model) })), biggest: biggest(provider.providerId),
+        worth: paidBy === 'list' ? [] : models.map(model => worthLike(provider.providerId, baseUrl, model)),
         usage: usage[provider.providerId] ?? null, last: last[provider.providerId] ?? null
       };
     });
@@ -273,11 +282,12 @@ export function createAppApi({ config, metrics, compactor, startedAt, fetchImpl,
       if (area === 'overview') {
         const view = metrics.overview(url.searchParams.get('range') ?? '7d');
         for (const [id, provider] of Object.entries(view.providers)) provider.billing = billingOf(id);
-        return { gateway: gateway(), pricesFrom: pricesFrom(), ...view };
+        return { gateway: gateway(), pricesFrom: prices.from(), ...view };
       }
       if (area === 'activity') return { gateway: gateway(), events: metrics.activity(500) };
       if (area === 'providers' && !id) return { gateway: gateway(), providers: await providerList(), others: await otherRoutes() };
       if (area === 'apps' && connections) return { gateway: gateway(), ...await appList(), documents: documents.available, tool: { name: TOOL_NAME, ...toolCommand() } };
+      if (area === 'prices') return { models: prices.all() };
       if (area === 'notices') return { notices: await notices() };
       if (area === 'chats') return shrunk(req, id);
       if (area === 'settings') return { gateway: gateway(), settings: publicSettings(config) };

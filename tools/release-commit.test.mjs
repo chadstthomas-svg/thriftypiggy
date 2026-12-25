@@ -11,7 +11,8 @@ const slug = 'someone/project';
 function scratch(t) {
   const base = mkdtempSync(join(tmpdir(), 'thriftypiggy-release-'));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  const git = (folder, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: join(base, folder), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // Git can be set up to use a bare repository only when it is named (safe.bareRepository), so it is.
+  const git = (folder, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...(folder.endsWith('.git') ? [`--git-dir=${join(base, folder)}`] : []), ...args], { cwd: join(base, folder), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const commit = (folder, text, message) => { writeFileSync(join(base, folder, 'file.txt'), text); git(folder, 'add', '-A'); git(folder, 'commit', '-q', '-m', message); return git(folder, 'rev-parse', 'HEAD'); };
   const start = folder => { mkdirSync(join(base, folder), { recursive: true }); git(folder, 'init', '-q', '-b', 'main'); git(folder, 'config', 'user.name', 'Test'); git(folder, 'config', 'user.email', 'test@example.com'); };
   for (const bare of ['someone/project.git', 'someone/old.git']) { mkdirSync(join(base, bare), { recursive: true }); git(bare, 'init', '-q', '--bare', '-b', 'main'); }

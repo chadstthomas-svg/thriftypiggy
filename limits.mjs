@@ -13,13 +13,6 @@ const GAVE_UP_MS = 240000;
 /** Providers count more tokens than the gateway's estimate. Used until a provider has shown its own factor. */
 const USUAL_RATIO = 1.2;
 const MIN_START = 20000;
-/**
- * Large models start sooner, because every token sent again costs more there. Worked out from real chats that grow by
- * 2,000 tokens a turn: from 80K instead of 150K a long chat sends 71% less instead of 55% and costs about 10%
- * less, even though the provider's cache is lost more often. Below that little is won, and detail is lost.
- */
-const LARGE_START = 80000;
-const LARGE_PRICE = 0.75; // dollars per million fresh input tokens
 /** A machine of your own may get a model that can see under the same name, so a refusal is tried again after a while. */
 const ASK_AGAIN = 7 * DAY;
 
@@ -45,8 +38,8 @@ export function limitInList(list, model) {
   return plausible(value) ? value : null;
 }
 
-export function createLimits({ config, path = null, fetchImpl = globalThis.fetch, now = Date.now, logger = console, isOwn = () => false, listed = () => null, takes = () => null, price = () => null, history = [] }) {
-  // "provider|model" -> { refusedAt, window, checked, speeds, ratios, noPictures, noFiles }
+export function createLimits({ config, path = null, fetchImpl = globalThis.fetch, now = Date.now, logger = console, isOwn = () => false, listed = () => null, takes = () => null, history = [] }) {
+  // "provider|model" -> { refusedAt, window, checked, speeds, ratios, noPictures, noFiles, noMarks }, and "provider" -> { subscribed }
   let known = {};
   let seeded = false;
   if (path) try { known = JSON.parse(readFileSync(path, 'utf8')) ?? {}; seeded = true; } catch { /* learned again */ }
@@ -91,6 +84,16 @@ export function createLimits({ config, path = null, fetchImpl = globalThis.fetch
 
   const ratioOf = item => (item.ratios?.length ? Math.max(1, middle(item.ratios)) : USUAL_RATIO);
 
+  /** A provider refused a request because its plan is used up, so there is a plan. */
+  const namesPlan = reason => /usage limit/i.test(reason ?? '') && /\b(?:token|coding) plan\b/i.test(reason);
+
+  function subscribe(provider, subscribed) {
+    if (subscribed === null || Boolean(known[provider]?.subscribed) === subscribed) return;
+    known[provider] = { subscribed };
+    save();
+  }
+
+  for (const event of history) if (namesPlan(event.reason)) subscribe(event.provider, true);
   if (!seeded) {
     let any = false;
     for (const event of history) if (event.kind === 'request') any = take(event) || any;
@@ -98,7 +101,15 @@ export function createLimits({ config, path = null, fetchImpl = globalThis.fetch
   }
 
   return {
-    learn(event) { if (take(event)) save(); },
+    learn(event) { if (take(event)) save(); if (namesPlan(event.reason)) subscribe(event.provider, true); },
+
+    /** Whether requests to a provider count against a plan although its address does not say so. */
+    subscribed: provider => Boolean(known[provider]?.subscribed),
+    /** What the key says about it: true, false or null when it does not say. */
+    subscribe,
+
+    /** The models of a provider that were ever used. */
+    modelsOf: provider => Object.keys(known).filter(key => key.startsWith(`${provider}|`)).map(key => key.slice(provider.length + 1)),
 
     /** Whether a model takes pictures and files: true, false or null for not known yet. */
     sight(provider, model) {
@@ -108,11 +119,15 @@ export function createLimits({ config, path = null, fetchImpl = globalThis.fetch
       return { pictures: recent(item.noPictures) ? false : list.pictures, files: recent(item.noFiles) ? false : list.files };
     },
 
+    /** Whether the provider's cache may be told where to look. Only a model that refused such a mark says no, for a while. */
+    takesMarks: (provider, model) => now() - (known[`${provider}|${model}`]?.noMarks ?? 0) >= ASK_AGAIN,
+
     /** The model refused a request because of what was in it. */
-    refused(provider, model, { pictures, files }) {
+    refused(provider, model, { pictures, files, marks }) {
       const item = entry(provider, model);
       if (pictures) item.noPictures = now();
       if (files) item.noFiles = now();
+      if (marks) item.noMarks = now();
       save();
     },
 
@@ -142,7 +157,6 @@ export function createLimits({ config, path = null, fetchImpl = globalThis.fetch
       const options = [['default', config.triggerTokens]];
       if (window) options.push(['window', window * 0.7 / ratio]);
       if (speed) options.push(['speed', speed * READ_SECONDS / ratio]);
-      if (!isOwn(provider) && price(provider, model) >= LARGE_PRICE) options.push(['price', LARGE_START]);
       const [why, wanted] = options.reduce((low, option) => (option[1] < low[1] ? option : low));
       const automatic = why === 'default' ? wanted : Math.max(MIN_START, Math.round(wanted / 1000) * 1000);
       const chosen = config.modelStarts?.[`${provider}|${model}`] ?? config.providerStarts?.[provider];

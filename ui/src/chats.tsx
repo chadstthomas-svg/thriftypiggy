@@ -3,8 +3,8 @@ import { Copy } from "lucide-react";
 import { Logo } from "./App";
 import { ago, compact, num, readChats, type ShrunkChat, type ShrunkPart } from "./api";
 
-const plain = (parts: ShrunkPart[]) => parts.map(({ quotes, files, digest }) => [
-  quotes.length && `What was said, word for word:\n${quotes.join("\n")}`, files.length && `Pictures and files, as text:\n${files.join("\n")}`, `What the tools did, condensed:\n${digest}`,
+const plain = (parts: ShrunkPart[]) => parts.map(({ quotes, files, touched, digest }) => [
+  quotes.length && `What was said, word for word:\n${quotes.join("\n")}`, files.length && `Pictures and files, as text:\n${files.join("\n")}`, touched.length && `Files it worked with:\n${touched.join("\n")}`, `What the tools did, condensed:\n${digest}`,
 ].filter(Boolean).join("\n\n")).join("\n\n");
 
 function Part({ title, children }: { title: string; children: string }) {
@@ -53,6 +53,7 @@ export function ShrunkChats({ names, toast }: { names: Record<string, string>; t
               <div key={index} className="border-t border-[var(--cb-line)] pt-3.5 first:border-0 first:pt-0">
                 {part.quotes.length > 0 && <Part title="What was said, word for word">{part.quotes.join("\n\n")}</Part>}
                 {part.files.length > 0 && <Part title="Pictures and files, as text">{part.files.join("\n\n")}</Part>}
+                {part.touched.length > 0 && <Part title="Files it worked with">{part.touched.join("\n")}</Part>}
                 <Part title="What the tools did, condensed by ScaleDown">{part.digest}</Part>
               </div>
             ))}
